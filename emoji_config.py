@@ -36,6 +36,7 @@ PREMIUM_EMOJIS = {
 
     # ── welcome / help text ─────────────────────────────────────────────────
     "sparkles":        {"placeholder": "✨",  "emoji_id": "6068862112929683303"},
+    "sparkltyes":      {"placeholder": "💎",  "emoji_id": "6266864696595323855"},
     "hah":             {"placeholder": "🔵",  "emoji_id": "5925033755654754705"},
     "hahty":           {"placeholder": "🔵",  "emoji_id": "5924775434846737124"},
     "hahhjty":         {"placeholder": "🛟",  "emoji_id": "5434148332643558061"},
