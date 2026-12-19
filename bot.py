@@ -89,6 +89,7 @@ from helpers import (
 from emojis import Emojis
 from cache_db import get_cached_file, save_cached_file, delete_cached_file
 from keep_alive import keep_alive
+import premium_emoji
 from admin_db import (
     is_owner as db_is_owner,
     is_admin as db_is_admin,
@@ -189,6 +190,13 @@ app = Client(
     bot_token=config.BOT_TOKEN,
     workdir=str(config.TEMP_DIR),
 )
+
+# Premium (custom) emoji + coloured inline buttons.
+# Patches Client.send_message/edit_message_text/etc. and
+# InlineKeyboardButton so every existing button/message gets this
+# automatically — no call site in this file needs to change.
+# Disable with env vars PREMIUM_EMOJI=false / COLOR_BUTTONS=false.
+premium_emoji.install()
 
 USER_STATE: Dict[int, Dict[str, Any]] = {}
 ACTIVE_DOWNLOAD_CANCEL: set = set()
