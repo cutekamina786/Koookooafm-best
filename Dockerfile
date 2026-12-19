@@ -1,4 +1,4 @@
-FROM python:3.12.1-slim
+FROM python:3.12-slim
 
 ENV PYTHONUNBUFFERED=1
 
@@ -6,6 +6,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
     ca-certificates \
     gcc \
+    g++ \
+    python3-dev \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
