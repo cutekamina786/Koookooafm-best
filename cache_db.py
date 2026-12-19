@@ -91,9 +91,10 @@ def delete_cached_file(show_id: str, ep_index: int, mode: Optional[str] = None):
     init_db()
     with sqlite3.connect(DB_PATH) as conn:
         if mode:
+            # also removes the per-profile variants ("audio:v2", "audio:v2:<hash>") of that mode
             conn.execute(
-                "DELETE FROM file_cache WHERE show_id = ? AND ep_index = ? AND mode = ?",
-                (str(show_id), int(ep_index), str(mode)),
+                "DELETE FROM file_cache WHERE show_id = ? AND ep_index = ? AND (mode = ? OR mode LIKE ?)",
+                (str(show_id), int(ep_index), str(mode), str(mode) + ":%"),
             )
         else:
             conn.execute(

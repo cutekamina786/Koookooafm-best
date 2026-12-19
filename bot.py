@@ -733,6 +733,59 @@ def _build_start_keyboard_fallback(buttons: list, mode: str = "normal") -> Optio
     return InlineKeyboardMarkup(kb_rows) if kb_rows else None
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Bot API (HTTP) helpers
+# ─────────────────────────────────────────────────────────────────────────────
+_EMOJI_TAG_RE = re.compile(r'<emoji\s+id="(\d+)">(.*?)</emoji>', re.DOTALL)
+
+
+def _bot_api_html(text: str) -> str:
+    """Pyrogram's HTML uses <emoji id="..">, the Bot API only knows <tg-emoji emoji-id="..">.
+    Sending the Pyrogram form over the Bot API fails with 400 'Unsupported start tag "emoji"'
+    (the /start message then lost its Premium emoji + coloured buttons)."""
+    if not text or "<emoji" not in text:
+        return text
+    return _EMOJI_TAG_RE.sub(lambda m: f'<tg-emoji emoji-id="{m.group(1)}">{m.group(2)}</tg-emoji>', text)
+
+
+# Telegram allows max 64 bytes of callback_data. A long show slug (e.g. a Tamil title) made
+# "show_tmeta:artist:<slug>" too long -> BUTTON_DATA_INVALID and the card lost its cover + colours.
+# Long slugs are replaced by a short token ("zz" + 10 hex chars) that is resolved back on click.
+_CB_SLUG_MAX = 46
+_SLUG_TOKENS: Dict[str, str] = {}
+
+
+def _cb_slug(slug: str) -> str:
+    slug = str(slug or "")
+    if len(slug.encode("utf-8")) <= _CB_SLUG_MAX:
+        return slug
+    import hashlib
+    tok = "zz" + hashlib.sha1(slug.encode("utf-8")).hexdigest()[:10]
+    if _SLUG_TOKENS.get(tok) != slug:
+        _SLUG_TOKENS[tok] = slug
+        try:
+            db_set_setting(f"slugtok_{tok}", slug)        # survives a restart
+        except Exception:
+            pass
+    return tok
+
+
+def _unslug(token: str) -> str:
+    if token and re.fullmatch(r"zz[0-9a-f]{10}", token):
+        val = _SLUG_TOKENS.get(token)
+        if not val:
+            try:
+                val = (db_get_setting(f"slugtok_{token}", "") or "").strip()
+            except Exception:
+                val = ""
+            if val:
+                _SLUG_TOKENS[token] = val
+        if val:
+            return val
+    return token
+
+
+
 def _send_start_sync(
     chat_id: int,
     reply_to_message_id: Optional[int],
@@ -759,8 +812,8 @@ def _send_start_sync(
         tmp = raw_t or ""
         # Preserve valid Telegram HTML tags like <emoji id="...">...</emoji>, <b>, <i>, <u>, <s>, <code>, <pre>, <a href="...">
         tmp = _re_fmt.sub(
-            r'(<emoji\s+id="\d+">.*?</emoji>)',
-            lambda m: _save_slot(m.group(1)),
+            r'(<emoji\s+id="\d+">.*?</emoji>|<tg-emoji\s+emoji-id="\d+">.*?</tg-emoji>)',
+            lambda m: _save_slot(_bot_api_html(m.group(1))),     # Bot API needs <tg-emoji emoji-id="..">
             tmp,
             flags=_re_fmt.DOTALL,
         )
@@ -2368,7 +2421,7 @@ def _send_lang_sync(chat_id: int, reply_to_message_id: Optional[int], html_text:
     url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/sendMessage"
     payload = {
         "chat_id": int(chat_id),
-        "text": html_text,
+        "text": _bot_api_html(html_text),
         "parse_mode": "HTML",
         "reply_markup": _build_lang_keyboard_payload(selected_lang),
     }
@@ -2391,7 +2444,7 @@ def _edit_lang_sync(chat_id: int, message_id: int, html_text: str, selected_lang
     payload = {
         "chat_id": int(chat_id),
         "message_id": int(message_id),
-        "text": html_text,
+        "text": _bot_api_html(html_text),
         "parse_mode": "HTML",
         "reply_markup": _build_lang_keyboard_payload(selected_lang),
     }
@@ -2920,6 +2973,7 @@ def _is_story_saved_db(uid: int, slug: str) -> bool:
 
 
 def _build_show_card_colored_rows(slug: str, mode: str, uid: int = 0, state: Optional[dict] = None) -> list:
+    slug = _cb_slug(slug)          # callback_data max 64 bytes (long slug -> short token)
     flags = _get_show_meta_flags(uid, state)
     is_audio = (mode != "video")
     is_video = (mode == "video")
@@ -3051,7 +3105,7 @@ async def cb_toggle_mode(_, query: CallbackQuery):
     if not match:
         return await query.answer()
 
-    slug = match.group(1)
+    slug = _unslug(match.group(1))
     mode = match.group(2)
     user_lang = get_user_lang(query.from_user.id)
 
@@ -3114,7 +3168,7 @@ async def cb_show_toggle_meta(client: Client, query: CallbackQuery):
     uid = query.from_user.id
     m = query.matches[0]
     field = m.group(1)
-    slug = m.group(2)
+    slug = _unslug(m.group(2))
     st = USER_STATE.get(uid)
     if not isinstance(st, dict):
         st = {}
@@ -3224,7 +3278,7 @@ async def cb_show_action(client: Client, query: CallbackQuery):
     uid = query.from_user.id
     m = query.matches[0]
     act = m.group(1)
-    slug = m.group(2)
+    slug = _unslug(m.group(2))
 
     if act == "cancel":
         USER_STATE.pop(uid, None)
@@ -3355,10 +3409,34 @@ async def send_show_card(client: Client, chat_id: int, kuku: KuKuFM, mode: str, 
                 if "amazonaws.com" in cover_url and not cover_url.startswith("https://images.cdn.kukufm.com/"):
                     urls_to_try.insert(0, f"https://images.cdn.kukufm.com/{cover_url}")
 
+                _t0 = time.time()
+                # FAST PATH: let Telegram fetch the cover from its URL itself. Nothing has to be downloaded and
+                # re-uploaded by this (slow) server - the upload used to time out ("write operation timed out")
+                # and made "Loading show info..." hang for 20-40 seconds.
+                tg_url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/sendPhoto"
+                try:
+                    _pl = {
+                        "chat_id": chat_id,
+                        "photo": urls_to_try[0],
+                        "caption": _bot_api_html(info_html),
+                        "parse_mode": "HTML",
+                    }
+                    if reply_to_msg_id:
+                        _pl["reply_to_message_id"] = reply_to_msg_id
+                    if colored_rows:
+                        _pl["reply_markup"] = {"inline_keyboard": colored_rows}
+                    _r0 = requests.post(tg_url, json=_pl, timeout=(5, 15))
+                    if _r0.status_code == 200 and _r0.json().get("ok"):
+                        log.info(f"Show card sent with cover by URL in {time.time() - _t0:.1f}s")
+                        return True
+                    log.info(f"Telegram could not fetch the cover URL ({_r0.text[:120]}), uploading it instead")
+                except Exception as e_url:
+                    log.info(f"Cover by URL failed ({e_url}), uploading it instead")
+
                 img_bytes = None
                 for u in urls_to_try:
                     try:
-                        r_img = requests.get(u, headers=req_headers, timeout=12)
+                        r_img = requests.get(u, headers=req_headers, timeout=(4, 8))
                         if r_img.status_code == 200 and len(r_img.content) > 500:
                             img_bytes = r_img.content
                             break
@@ -3366,10 +3444,25 @@ async def send_show_card(client: Client, chat_id: int, kuku: KuKuFM, mode: str, 
                         log.debug(f"Cover URL fetch failed ({u}): {e_img}")
 
                 if img_bytes:
-                    tg_url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/sendPhoto"
+                    if len(img_bytes) > 250_000:
+                        # big covers made the upload time out: shrink to a normal Telegram-sized JPEG
+                        try:
+                            import io
+                            from PIL import Image
+                            _im = Image.open(io.BytesIO(img_bytes))
+                            _im.load()
+                            if _im.mode != "RGB":
+                                _im = _im.convert("RGB")
+                            _im.thumbnail((1280, 1280))
+                            _out = io.BytesIO()
+                            _im.save(_out, "JPEG", quality=85, optimize=True)
+                            if len(_out.getvalue()) < len(img_bytes):
+                                img_bytes = _out.getvalue()
+                        except Exception as e_shr:
+                            log.debug(f"Cover shrink skipped: {e_shr}")
                     tg_data = {
                         "chat_id": chat_id,
-                        "caption": info_html,
+                        "caption": _bot_api_html(info_html),
                         "parse_mode": "HTML",
                     }
                     if reply_to_msg_id:
@@ -3380,9 +3473,10 @@ async def send_show_card(client: Client, chat_id: int, kuku: KuKuFM, mode: str, 
                         tg_url,
                         data=tg_data,
                         files={"photo": ("cover.jpg", img_bytes, "image/jpeg")},
-                        timeout=15,
+                        timeout=(5, 25),
                     )
                     if res.status_code == 200 and res.json().get("ok"):
+                        log.info(f"Show card sent with uploaded cover in {time.time() - _t0:.1f}s")
                         return True
                     log.warning(f"Telegram sendPhoto rejected cover: {res.text[:200]}")
                 else:
@@ -3740,7 +3834,7 @@ def _send_or_edit_colored_search(chat_id: int, message_id: int, html_text: str, 
     payload = {
         "chat_id": chat_id,
         "message_id": message_id,
-        "text": html_text,
+        "text": _bot_api_html(html_text),
         "parse_mode": "HTML",
         "reply_markup": {"inline_keyboard": keyboard_rows},
     }
@@ -5400,7 +5494,22 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
             )
             return rendered
 
-        cached_entry = None if force_fresh else get_cached_file(kuku.show_id, idx, mode)
+        # A cached Telegram file_id carries the artist + cover it was FIRST uploaded with (Telegram ignores a new
+        # performer / thumb when a file_id is re-sent). The cache key therefore includes the user's custom artist /
+        # cover: users with the default metadata share one entry, a user with a custom artist / cover only gets
+        # files uploaded with his own settings. ("v2": entries saved before this fix may hold somebody's custom
+        # artist, so they are never reused.)
+        _meta_parts = []
+        if cur_dl_flags["artist_on"] and custom_artist:
+            _meta_parts.append("a=" + custom_artist)
+        if cur_dl_flags["cover_on"] and _get_user_thumb(uid):
+            _meta_parts.append("t=" + str(_get_user_thumb(uid)))
+        if _meta_parts:
+            import hashlib as _hl
+            cache_mode = f"{mode}:v2:" + _hl.sha1("|".join(_meta_parts).encode("utf-8")).hexdigest()[:10]
+        else:
+            cache_mode = f"{mode}:v2"
+        cached_entry = None if force_fresh else get_cached_file(kuku.show_id, idx, cache_mode)
 
         if cached_entry and cached_entry.get("file_id"):
             try:
@@ -5605,7 +5714,7 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
                     save_cached_file(
                         show_id=kuku.show_id,
                         ep_index=idx,
-                        mode=mode,
+                        mode=cache_mode,
                         file_id=media_obj.file_id,
                         file_unique_id=getattr(media_obj, "file_unique_id", ""),
                         file_path=str(path.resolve()),
