@@ -633,16 +633,50 @@ def _color_label(style_val: str) -> str:
 
 
 
+# 6-button /start menu (used for both Normal and Premium start):
+#   Row 1: Search | Save Stories
+#   Row 2: Language | Help
+#   Row 3: Admin Panel (big, shown ONLY to owner/admins - hidden for free & premium users)
+#   Row 4: Contact Admin (big, green, opens URL)
 DEFAULT_PREMIUM_6_ROWS = [
     [
-        {"text": "🔎 Search", "command": "/search", "color": "primary", "type": "command"},
-        {"text": "📘 Saved Stories", "command": "/saved_stories", "color": "primary", "type": "command"},
+        {"text": "🔍 Search", "command": "/search", "color": "primary", "type": "command"},
+        {"text": "💾 Save Stories", "command": "/saved_stories", "color": "primary", "type": "command"},
     ],
     [
         {"text": "🌐 Language", "command": "/lang", "color": "primary", "type": "command"},
-        {"text": "📞 Contact Admin ↗", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
+        {"text": "📚 Help", "command": "/help", "color": "primary", "type": "command"},
+    ],
+    [
+        {"text": "⚙️ Admin Panel", "command": "/admin", "color": "primary", "type": "command"},
+    ],
+    [
+        {"text": "📩 Contact Admin", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
     ],
 ]
+DEFAULT_START_6_ROWS = DEFAULT_PREMIUM_6_ROWS
+
+# Commands that must only be visible/usable for the owner and admins.
+_ADMIN_ONLY_START_CMDS = {"admin"}
+
+
+def _start_btn_cmd_name(sb: dict) -> str:
+    cmd = (sb.get("command") or "").strip()
+    if not cmd:
+        return ""
+    return cmd.split()[0].lstrip("/").split("@")[0].lower()
+
+
+def _start_btn_visible(sb: dict, viewer_uid: Optional[int]) -> bool:
+    """Admin Panel button is shown only to owner/admins (re-checked on every render)."""
+    if _start_btn_cmd_name(sb) in _ADMIN_ONLY_START_CMDS:
+        if not viewer_uid:
+            return False
+        try:
+            return bool(is_owner(int(viewer_uid)) or is_admin(int(viewer_uid)))
+        except Exception:
+            return False
+    return True
 
 DEFAULT_PREMIUM_START_TEXT = (
     "💎 **Ꮇᴀɢɪᴄ ᎰᎷ — VIP Premium Access**\n"
@@ -663,6 +697,18 @@ def apply_premium_6_preset(overwrite_text: bool = False, force_buttons: bool = F
     cur_txt = (db_get_setting("start_text_premium", "") or "").strip()
     if overwrite_text or not cur_txt:
         db_set_setting("start_text_premium", DEFAULT_PREMIUM_START_TEXT)
+
+
+def apply_start_6_layout_once() -> None:
+    """One time: set the new 6-button /start menu for BOTH Normal and Premium start.
+    Runs once (flag) so a layout the admin changes later with /cmk is never touched again."""
+    if (db_get_setting("start_layout_6btn_v2", "") or "").strip() == "1":
+        return
+    _save_start_buttons("premium", DEFAULT_START_6_ROWS)
+    _save_start_buttons("normal", DEFAULT_START_6_ROWS)
+    db_set_setting("premium_preset_v70_applied", "1")
+    db_set_setting("start_buttons_2col_v1", "1")   # keep the old 2-col migration from re-pairing the new rows
+    db_set_setting("start_layout_6btn_v2", "1")
 
 
 def migrate_start_buttons_two_per_row() -> None:
@@ -692,12 +738,12 @@ async def cmd_preset_premium_6(_, msg: Message):
     db_set_setting("start_text_premium", DEFAULT_PREMIUM_START_TEXT)
     db_set_setting("premium_preset_v70_applied", "1")
     await msg.reply_text(
-        f"{Emojis.CHECK} Applied the **Premium Start** layout (Row 1: Search + Saved Stories | Row 2: Language + Contact Admin) & customized Premium message!\n"
+        f"{Emojis.CHECK} Applied the **Premium Start** layout (Search + Save Stories | Language + Help | Admin Panel (admins only) | Contact Admin) & customized Premium message!\n"
         "Use `/cmk` -> **💎 Premium Start** -> **🧪 Preview /start** to view it right now."
     )
 
 
-def _build_start_keyboard_payload(buttons: list, mode: str = "normal") -> Optional[dict]:
+def _build_start_keyboard_payload(buttons: list, mode: str = "normal", viewer_uid: Optional[int] = None) -> Optional[dict]:
     rows_2d = _load_start_button_rows(mode) if not buttons else (
         buttons if (isinstance(buttons, list) and buttons and isinstance(buttons[0], list))
         else [[b] for b in buttons]
@@ -709,7 +755,7 @@ def _build_start_keyboard_payload(buttons: list, mode: str = "normal") -> Option
         kb_row = []
         for c_idx, b in enumerate(row):
             sb = _sanitize_btn_item(b)
-            if not sb:
+            if not sb or not _start_btn_visible(sb, viewer_uid):
                 continue
             style_val = sb.get("color") or "primary"
             entry: dict[str, Any] = {
@@ -728,7 +774,7 @@ def _build_start_keyboard_payload(buttons: list, mode: str = "normal") -> Option
     return {"inline_keyboard": kb_rows} if kb_rows else None
 
 
-def _build_start_keyboard_fallback(buttons: list, mode: str = "normal") -> Optional[InlineKeyboardMarkup]:
+def _build_start_keyboard_fallback(buttons: list, mode: str = "normal", viewer_uid: Optional[int] = None) -> Optional[InlineKeyboardMarkup]:
     rows_2d = _load_start_button_rows(mode) if not buttons else (
         buttons if (isinstance(buttons, list) and buttons and isinstance(buttons[0], list))
         else [[b] for b in buttons]
@@ -740,7 +786,7 @@ def _build_start_keyboard_fallback(buttons: list, mode: str = "normal") -> Optio
         kb_row = []
         for c_idx, b in enumerate(row):
             sb = _sanitize_btn_item(b)
-            if not sb:
+            if not sb or not _start_btn_visible(sb, viewer_uid):
                 continue
             if sb.get("url"):
                 kb_row.append(InlineKeyboardButton(str(sb["text"]), url=str(sb["url"])))
@@ -811,11 +857,12 @@ def _send_start_sync(
     photo_file_id: str,
     buttons: list,
     mode: str = "normal",
+    viewer_uid: Optional[int] = None,
 ) -> bool:
     import requests
 
-    kb_colored = _build_start_keyboard_payload(buttons, mode=mode)
-    kb_plain = _build_start_keyboard_fallback(buttons, mode=mode)
+    kb_colored = _build_start_keyboard_payload(buttons, mode=mode, viewer_uid=viewer_uid)
+    kb_plain = _build_start_keyboard_fallback(buttons, mode=mode, viewer_uid=viewer_uid)
 
     import re as _re_fmt
     import html as _html_mod
@@ -892,6 +939,8 @@ def _send_start_sync(
             for _ri, _row in enumerate(_load_start_button_rows(mode)):
                 _r_items = []
                 for _ci, _b in enumerate(_row):
+                    if not _start_btn_visible(_b, viewer_uid):
+                        continue
                     if _b.get("url"):
                         _r_items.append({"text": str(_b["text"]), "url": str(_b["url"])})
                     elif _b.get("command"):
@@ -934,6 +983,8 @@ def _send_start_sync(
         for _ri, _row in enumerate(_load_start_button_rows(mode)):
             _r_items2 = []
             for _ci, _b in enumerate(_row):
+                if not _start_btn_visible(_b, viewer_uid):
+                    continue
                 if _b.get("url"):
                     _r_items2.append({"text": str(_b["text"]), "url": str(_b["url"])})
                 elif _b.get("command"):
@@ -952,12 +1003,13 @@ def _send_start_sync(
     return False
 
 
-async def send_custom_start_reply(msg: Message, text: str, mode: str):
+async def send_custom_start_reply(msg: Message, text: str, mode: str, viewer_uid: Optional[int] = None):
     photo_id = (db_get_setting(f"start_photo_{mode}", "") or "").strip()
-    buttons = _load_start_buttons(mode)
-    ok = await asyncio.to_thread(_send_start_sync, msg.chat.id, msg.id, text, photo_id, buttons, mode)
+    # 2D rows (keeps the real row/column layout + correct callback indexes)
+    buttons = _load_start_button_rows(mode)
+    ok = await asyncio.to_thread(_send_start_sync, msg.chat.id, msg.id, text, photo_id, buttons, mode, viewer_uid)
     if not ok:
-        kb = _build_start_keyboard_fallback(buttons, mode=mode)
+        kb = _build_start_keyboard_fallback(buttons, mode=mode, viewer_uid=viewer_uid)
         if photo_id:
             try:
                 return await msg.reply_photo(photo=photo_id, caption=text, reply_markup=kb)
@@ -1396,7 +1448,7 @@ async def cb_cmk_preview(client: Client, query: CallbackQuery):
             "`/lang` — Select language\n"
             "`/mysub` — Check subscription"
         )
-    await send_custom_start_reply(query.message, text, mode=mode)
+    await send_custom_start_reply(query.message, text, mode=mode, viewer_uid=uid)
 
 
 @app.on_callback_query(filters.regex(r"^cmk_clear:(normal|premium)$"))
@@ -1694,6 +1746,10 @@ async def cb_start_cmd_button(client: Client, query: CallbackQuery):
     if not cmd_raw.startswith("/"):
         cmd_raw = "/" + cmd_raw
 
+    if cmd_raw.split()[0].lstrip("/").split("@")[0].lower() in _ADMIN_ONLY_START_CMDS:
+        if not (is_owner(uid) or is_admin(uid)):
+            return await query.answer("Admin only.", show_alert=True)
+
     await query.answer("Running " + cmd_raw.split()[0] + "...", show_alert=False)
 
     class _CmdMsgProxy:
@@ -1721,6 +1777,8 @@ async def cb_start_cmd_button(client: Client, query: CallbackQuery):
         "saved_stories": globals().get("cmd_saved_stories"),
         "savedstories": globals().get("cmd_saved_stories"),
         "start": globals().get("cmd_start"),
+        "help": globals().get("cmd_help"),
+        "admin": globals().get("cmd_admin"),
     }
     fn = handler_map.get(cmd_name)
     if callable(fn):
@@ -2392,7 +2450,7 @@ async def cmd_start(_, msg: Message):
                 "`/admin` — Open Admin Dashboard\n"
             )
 
-    await send_custom_start_reply(msg, text, mode=mode)
+    await send_custom_start_reply(msg, text, mode=mode, viewer_uid=uid)
 
 
 def _lang_button_label(lang_code: str, selected_lang: str) -> str:
@@ -5785,6 +5843,7 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
 async def main():
     try:
         apply_premium_6_preset(overwrite_text=False, force_buttons=False)
+        apply_start_6_layout_once()
         migrate_start_buttons_two_per_row()
     except Exception as _e_prem:
         log.warning(f'Premium preset init skipped: {_e_prem}')
