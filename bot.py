@@ -640,8 +640,6 @@ DEFAULT_PREMIUM_6_ROWS = [
     ],
     [
         {"text": "🌐 Language", "command": "/lang", "color": "primary", "type": "command"},
-    ],
-    [
         {"text": "📞 Contact Admin ↗", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
     ],
 ]
@@ -667,6 +665,26 @@ def apply_premium_6_preset(overwrite_text: bool = False, force_buttons: bool = F
         db_set_setting("start_text_premium", DEFAULT_PREMIUM_START_TEXT)
 
 
+def migrate_start_buttons_two_per_row() -> None:
+    """One time: /start buttons that are stored one-per-row become two-per-row
+    (Search | Saved Stories  /  Language | Contact Admin). Text, colour, url and order of every button are kept.
+    Runs once (flag), so a layout the admin changes later with /cmk is never touched again."""
+    if (db_get_setting("start_buttons_2col_v1", "") or "").strip() == "1":
+        return
+    for _mode in ("premium", "normal"):
+        try:
+            rows = _load_start_button_rows(_mode)
+            flat = [b for row in rows for b in row]
+            if len(flat) < 2:
+                continue
+            paired = [flat[i:i + 2] for i in range(0, len(flat), 2)]
+            if paired != rows:
+                _save_start_buttons(_mode, paired)
+        except Exception as _e_mig:
+            log.warning(f"Start button layout migration skipped for {_mode}: {_e_mig}")
+    db_set_setting("start_buttons_2col_v1", "1")
+
+
 @app.on_message(filters.command(["preset_premium_6", "setprem6"]) & filters.private)
 @admin_only
 async def cmd_preset_premium_6(_, msg: Message):
@@ -674,7 +692,7 @@ async def cmd_preset_premium_6(_, msg: Message):
     db_set_setting("start_text_premium", DEFAULT_PREMIUM_START_TEXT)
     db_set_setting("premium_preset_v70_applied", "1")
     await msg.reply_text(
-        f"{Emojis.CHECK} Applied the **Premium Start** layout (Row 1: Search + Saved Stories | Row 2: Language [Blue] | Last Row: Contact Admin [Green]) & customized Premium message!\n"
+        f"{Emojis.CHECK} Applied the **Premium Start** layout (Row 1: Search + Saved Stories | Row 2: Language + Contact Admin) & customized Premium message!\n"
         "Use `/cmk` -> **💎 Premium Start** -> **🧪 Preview /start** to view it right now."
     )
 
@@ -5767,6 +5785,7 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
 async def main():
     try:
         apply_premium_6_preset(overwrite_text=False, force_buttons=False)
+        migrate_start_buttons_two_per_row()
     except Exception as _e_prem:
         log.warning(f'Premium preset init skipped: {_e_prem}')
     config.ensure_dirs()
