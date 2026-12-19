@@ -49,6 +49,13 @@ class Config:
     AUDIO_FORMAT: str = os.getenv("AUDIO_FORMAT", "m4a").lower()
     AUDIO_BITRATE: str = os.getenv("AUDIO_BITRATE", "192k")
 
+    # MongoDB — persists subscriptions/admins/trials across bot restarts.
+    MONGO_URL: str = os.getenv("MONGO_URL", "").strip()
+    MONGO_DB_NAME: str = os.getenv("MONGO_DB_NAME", "kukufm_bot").strip() or "kukufm_bot"
+
+    # Port for the Flask keep-alive server (prevents host sleep on Render etc.)
+    PORT: int = int(os.getenv("PORT", "8080") or 8080)
+
     MAX_CONCURRENT_DOWNLOADS: int = int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "5"))
     UPLOAD_CHUNK_SIZE: int = int(os.getenv("UPLOAD_CHUNK_SIZE", str(1024 * 1024)))
 

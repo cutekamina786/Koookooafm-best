@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.12.1-slim
 
 ENV PYTHONUNBUFFERED=1
 
@@ -17,5 +17,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 RUN mkdir -p downloads temp logs
+
+# Flask keep-alive server port (see keep_alive.py / config.PORT)
+EXPOSE 8080
 
 CMD ["python", "bot.py"]

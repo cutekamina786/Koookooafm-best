@@ -88,6 +88,7 @@ from helpers import (
 )
 from emojis import Emojis
 from cache_db import get_cached_file, save_cached_file, delete_cached_file
+from keep_alive import keep_alive
 from admin_db import (
     is_owner as db_is_owner,
     is_admin as db_is_admin,
@@ -234,12 +235,14 @@ def admin_only(func):
 def build_no_access_markup(uid: int) -> InlineKeyboardMarkup:
     trial = db_get_trial(uid)
     t_cfg = db_get_trial_config()
-    rows = []
+    btns = []
     if not trial and t_cfg["enabled"]:
-        rows.append([InlineKeyboardButton(f"🎁 Activate Free Trial ({t_cfg['episodes']} Eps / {t_cfg['hours']}h)", callback_data="trial:activate")])
+        btns.append(InlineKeyboardButton(f"🟢 Activate Free Trial ({t_cfg['episodes']} Eps / {t_cfg['hours']}h)", callback_data="trial:activate"))
     elif trial:
-        rows.append([InlineKeyboardButton("🎁 Trial Details", callback_data="trial:details")])
-    rows.append([InlineKeyboardButton("💎 View Premium Plans", callback_data="premium:info")])
+        btns.append(InlineKeyboardButton("🟢 Trial Details", callback_data="trial:details"))
+    btns.append(InlineKeyboardButton("🔵 View Premium Plans", callback_data="premium:info"))
+    # 2-column grid: pair buttons two per row, last odd one gets its own row
+    rows = [btns[i:i + 2] for i in range(0, len(btns), 2)]
     return InlineKeyboardMarkup(rows)
 
 
@@ -2512,15 +2515,20 @@ def build_trial_details_text(uid: int) -> str:
     )
 
 
+def _grid_rows(buttons: list, per_row: int = 2) -> list:
+    """Arrange a flat list of InlineKeyboardButton into rows of `per_row` columns."""
+    return [buttons[i:i + per_row] for i in range(0, len(buttons), per_row)]
+
+
 def build_trial_markup(uid: int) -> InlineKeyboardMarkup:
     trial = db_get_trial(uid)
     cfg = db_get_trial_config()
-    rows = []
+    btns = []
     if not trial and cfg["enabled"]:
-        rows.append([InlineKeyboardButton(f"🚀 Activate Free Trial ({cfg['episodes']} Eps / {cfg['hours']}h)", callback_data="trial:activate")])
-    rows.append([InlineKeyboardButton("🔄 Refresh Trial Details", callback_data="trial:details")])
-    rows.append([InlineKeyboardButton("💎 Upgrade to Premium", callback_data="premium:info")])
-    return InlineKeyboardMarkup(rows)
+        btns.append(InlineKeyboardButton(f"🟢 Activate Free Trial ({cfg['episodes']} Eps / {cfg['hours']}h)", callback_data="trial:activate"))
+    btns.append(InlineKeyboardButton("🔵 Refresh Trial Details", callback_data="trial:details"))
+    btns.append(InlineKeyboardButton("🔴 Upgrade to Premium", callback_data="premium:info"))
+    return InlineKeyboardMarkup(_grid_rows(btns, 2))
 
 
 @app.on_message(filters.command(["trial", "trialinfo"]) & filters.private)
@@ -2576,10 +2584,10 @@ async def cb_premium_info(_, query: CallbackQuery):
         except Exception:
             pass
         return
-    markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🎁 Free Trial Option", callback_data="trial:menu")],
-        [InlineKeyboardButton("📊 Trial Details", callback_data="trial:details")],
-    ])
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🟢 Free Trial Option", callback_data="trial:menu"),
+        InlineKeyboardButton("🔵 Trial Details", callback_data="trial:details"),
+    ]])
     await query.answer()
     await safe_edit(query.message, build_premium_text(uid), markup=markup)
 
@@ -5582,6 +5590,10 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
             if uploaded_msg:
                 media_obj = uploaded_msg.video if mode == "video" else uploaded_msg.audio
                 if media_obj:
+                    # NOTE: file_path is kept in the cache DB for reference only
+                    # (e.g. for /fix re-uploads) — the actual file on disk is
+                    # removed right below, right after a successful Telegram
+                    # upload, so server storage never fills up.
                     save_cached_file(
                         show_id=kuku.show_id,
                         ep_index=idx,
@@ -5597,6 +5609,17 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
             if is_trial_only:
                 db_increment_trial_usage(uid, 1)
             log.info(f"Successfully processed and uploaded ep {idx}: '{title}'")
+
+            # ── Remove downloaded file from SERVER storage only ──
+            # Telegram already has the file (file_id cached above), so the
+            # local copy on this server's disk is no longer needed.
+            try:
+                if path.exists():
+                    path.unlink(missing_ok=True)
+                    log.info(f"🗑 Removed local file from server storage: {path}")
+            except Exception as cleanup_err:
+                log.warning(f"Could not remove local file {path}: {cleanup_err}")
+
             try:
                 await progress_msg.delete()
             except Exception:
@@ -5605,6 +5628,14 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
             log.exception(f"upload ep {idx} failed")
             await safe_edit(progress_msg, f"{Emojis.CROSS} Upload failed: `{e}`")
             failed += 1
+            # ── Remove the local file even on failure — never leave it on
+            # the server's disk (it will simply be re-downloaded if retried).
+            try:
+                if path.exists():
+                    path.unlink(missing_ok=True)
+                    log.info(f"🗑 Removed local file from server storage (after failed upload): {path}")
+            except Exception as cleanup_err:
+                log.warning(f"Could not remove local file {path} after failure: {cleanup_err}")
 
     elapsed = time.time() - start_time
     summary = (
@@ -5623,6 +5654,13 @@ async def main():
         log.warning(f'Premium preset init skipped: {_e_prem}')
     config.ensure_dirs()
     config.validate()
+
+    # Keep-alive web server — gives hosts like Render an HTTP port to ping
+    # so the service isn't put to sleep for inactivity.
+    try:
+        keep_alive(config.PORT)
+    except Exception as e:
+        log.warning(f"Could not start keep-alive server: {e}")
 
     async with app:
         me = await app.get_me()

@@ -6,6 +6,118 @@ from typing import List, Optional, Dict, Tuple
 from config import config
 
 from config import get_writable_dir
+from mongo_db import get_collection, is_enabled as mongo_is_enabled
+
+# ──────────────────────────────────────────────────────────────────────
+# MongoDB persistence layer for admins / subscriptions / trials / settings.
+#
+# Why: on ephemeral hosts (Render, etc.) the local SQLite file is wiped on
+# every restart/redeploy, so paid users would lose their subscription.
+# MongoDB (Atlas or self-hosted) persists independently of the container,
+# so subscriptions/admins/trials survive restarts when MONGO_URL is set.
+#
+# Design: SQLite stays the source of truth for reads/writes as before
+# (nothing above this changes), but whenever Mongo is configured, every
+# write here is mirrored to Mongo, and on process startup existing Mongo
+# data is restored into the (fresh, empty) local SQLite file. This keeps
+# every existing function signature and call site in bot.py unchanged.
+# ──────────────────────────────────────────────────────────────────────
+
+def _mongo_upsert(coll_name: str, query: dict, doc: dict):
+    if not mongo_is_enabled():
+        return
+    try:
+        coll = get_collection(coll_name)
+        if coll is not None:
+            coll.update_one(query, {"$set": doc}, upsert=True)
+    except Exception as e:
+        import logging
+        logging.getLogger("admin_db").warning(f"Mongo upsert failed on {coll_name}: {e}")
+
+
+def _mongo_delete(coll_name: str, query: dict):
+    if not mongo_is_enabled():
+        return
+    try:
+        coll = get_collection(coll_name)
+        if coll is not None:
+            coll.delete_many(query)
+    except Exception as e:
+        import logging
+        logging.getLogger("admin_db").warning(f"Mongo delete failed on {coll_name}: {e}")
+
+
+def _mongo_find_all(coll_name: str) -> list:
+    if not mongo_is_enabled():
+        return []
+    try:
+        coll = get_collection(coll_name)
+        if coll is not None:
+            return list(coll.find({}))
+    except Exception as e:
+        import logging
+        logging.getLogger("admin_db").warning(f"Mongo find failed on {coll_name}: {e}")
+    return []
+
+
+def restore_sqlite_from_mongo():
+    """
+    On startup, pull everything Mongo has for admins / subscriptions /
+    user_subscriptions / trials / bot_settings back into the local SQLite
+    file (which may be freshly empty after a redeploy). No-op if Mongo
+    isn't configured.
+    """
+    if not mongo_is_enabled():
+        return
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            for row in _mongo_find_all("admins"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO admins (user_id, added_by, added_at) VALUES (?, ?, ?)",
+                    (row.get("user_id"), row.get("added_by", 0), row.get("added_at", 0)),
+                )
+            for row in _mongo_find_all("subscriptions"):
+                conn.execute(
+                    """INSERT OR REPLACE INTO subscriptions
+                       (user_id, expiry_timestamp, days, language, added_by, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        row.get("user_id"), row.get("expiry_timestamp"), row.get("days"),
+                        row.get("language"), row.get("added_by", 0), row.get("created_at", 0),
+                    ),
+                )
+            for row in _mongo_find_all("user_subscriptions"):
+                conn.execute(
+                    """INSERT OR REPLACE INTO user_subscriptions
+                       (user_id, scope, expiry_timestamp, days, added_by, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        row.get("user_id"), row.get("scope"), row.get("expiry_timestamp"),
+                        row.get("days"), row.get("added_by", 0), row.get("created_at", 0),
+                    ),
+                )
+            for row in _mongo_find_all("trials"):
+                conn.execute(
+                    """INSERT OR REPLACE INTO trials
+                       (user_id, started_at, expiry_timestamp, hours, episodes_used, episodes_limit, status)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        row.get("user_id"), row.get("started_at"), row.get("expiry_timestamp"),
+                        row.get("hours", 24), row.get("episodes_used", 0),
+                        row.get("episodes_limit", 5), row.get("status", "active"),
+                    ),
+                )
+            for row in _mongo_find_all("bot_settings"):
+                conn.execute(
+                    "INSERT OR REPLACE INTO bot_settings (key, value) VALUES (?, ?)",
+                    (row.get("key"), row.get("value")),
+                )
+            conn.commit()
+        import logging
+        logging.getLogger("admin_db").info("✅ Restored subscriptions/admins/trials from MongoDB into local cache.")
+    except Exception as e:
+        import logging
+        logging.getLogger("admin_db").warning(f"Mongo → SQLite restore failed: {e}")
 
 
 def _resolve_db_path() -> Path:
@@ -156,13 +268,17 @@ def is_admin(user_id: int) -> bool:
 
 def add_admin(user_id: int, added_by: int = 0) -> bool:
     uid = int(user_id)
+    added_at = int(time.time())
     with sqlite3.connect(DB_PATH) as conn:
         cur = conn.cursor()
         cur.execute(
             "INSERT OR REPLACE INTO admins (user_id, added_by, added_at) VALUES (?, ?, ?)",
-            (uid, int(added_by), int(time.time())),
+            (uid, int(added_by), added_at),
         )
         conn.commit()
+    _mongo_upsert("admins", {"user_id": uid}, {
+        "user_id": uid, "added_by": int(added_by), "added_at": added_at,
+    })
     return True
 
 
@@ -173,6 +289,7 @@ def remove_admin(user_id: int) -> bool:
         cur.execute("DELETE FROM admins WHERE user_id = ?", (uid,))
         deleted = cur.rowcount > 0
         conn.commit()
+    _mongo_delete("admins", {"user_id": uid})
     return deleted
 
 
@@ -218,13 +335,18 @@ def add_subscription(user_id: int, days: int, added_by: int = 0, language: Optio
         )
         conn.commit()
 
-        return {
-            "user_id": uid,
-            "expiry_timestamp": new_expiry,
-            "expiry_date": datetime.fromtimestamp(new_expiry).strftime("%Y-%m-%d %H:%M:%S"),
-            "days_added": days,
-            "language": final_lang,
-        }
+    _mongo_upsert("subscriptions", {"user_id": uid}, {
+        "user_id": uid, "expiry_timestamp": new_expiry, "days": total_days,
+        "language": final_lang, "added_by": int(added_by), "created_at": now,
+    })
+
+    return {
+        "user_id": uid,
+        "expiry_timestamp": new_expiry,
+        "expiry_date": datetime.fromtimestamp(new_expiry).strftime("%Y-%m-%d %H:%M:%S"),
+        "days_added": days,
+        "language": final_lang,
+    }
 
 
 def grant_trial_minutes(user_id: int, minutes: int = 10, added_by: int = 0) -> Dict:
@@ -246,6 +368,11 @@ def grant_trial_minutes(user_id: int, minutes: int = 10, added_by: int = 0) -> D
             (uid, now, expiry, hours_val, ep_limit),
         )
         conn.commit()
+
+    _mongo_upsert("trials", {"user_id": uid}, {
+        "user_id": uid, "started_at": now, "expiry_timestamp": expiry,
+        "hours": hours_val, "episodes_used": 0, "episodes_limit": ep_limit, "status": "active",
+    })
 
     return {
         "user_id": uid,
@@ -287,6 +414,7 @@ def remove_subscription(user_id: int, days: Optional[int] = None) -> Tuple[bool,
         if days is None or days <= 0:
             cur.execute("DELETE FROM subscriptions WHERE user_id = ?", (uid,))
             conn.commit()
+            _mongo_delete("subscriptions", {"user_id": uid})
             return True, "Subscription completely removed."
 
         current_expiry = existing["expiry_timestamp"]
@@ -296,12 +424,14 @@ def remove_subscription(user_id: int, days: Optional[int] = None) -> Tuple[bool,
         if new_expiry <= now:
             cur.execute("DELETE FROM subscriptions WHERE user_id = ?", (uid,))
             conn.commit()
+            _mongo_delete("subscriptions", {"user_id": uid})
             return True, f"Deducted {days} days. Subscription has now expired and was removed."
         else:
             cur.execute(
                 "UPDATE subscriptions SET expiry_timestamp = ? WHERE user_id = ?",
                 (new_expiry, uid),
             )
+            _mongo_upsert("subscriptions", {"user_id": uid}, {"expiry_timestamp": new_expiry})
             conn.commit()
             exp_str = datetime.fromtimestamp(new_expiry).strftime("%Y-%m-%d %H:%M:%S")
             return True, f"Deducted {days} days. New expiry: {exp_str}."
@@ -421,6 +551,7 @@ def set_setting(key: str, value: str):
             (key, str(value)),
         )
         conn.commit()
+    _mongo_upsert("bot_settings", {"key": key}, {"key": key, "value": str(value)})
 
 
 def get_trial_config() -> Dict:
@@ -483,6 +614,11 @@ def activate_trial(user_id: int) -> Tuple[bool, str, Optional[Dict]]:
         )
         conn.commit()
 
+    _mongo_upsert("trials", {"user_id": uid}, {
+        "user_id": uid, "started_at": now, "expiry_timestamp": exp,
+        "hours": hours, "episodes_used": 0, "episodes_limit": ep_limit, "status": "active",
+    })
+
     trial_data = get_trial(uid)
     return True, "Free Trial activated!", trial_data
 
@@ -495,6 +631,10 @@ def increment_trial_usage(user_id: int, count: int = 1):
             (int(count), uid),
         )
         conn.commit()
+        cur = conn.execute("SELECT episodes_used FROM trials WHERE user_id = ?", (uid,))
+        row = cur.fetchone()
+    if row is not None and mongo_is_enabled():
+        _mongo_upsert("trials", {"user_id": uid}, {"episodes_used": row[0]})
 
 
 def reset_trial(user_id: int) -> bool:
@@ -504,6 +644,7 @@ def reset_trial(user_id: int) -> bool:
         cur.execute("DELETE FROM trials WHERE user_id = ?", (uid,))
         deleted = cur.rowcount > 0
         conn.commit()
+    _mongo_delete("trials", {"user_id": uid})
     return deleted
 
 
@@ -572,6 +713,11 @@ def init_multi_sub_db():
 init_multi_sub_db()
 init_saved_stories_db()
 
+# Pull back subscriptions/admins/trials/settings from MongoDB (if configured)
+# into the local SQLite cache — this is what makes data survive a restart
+# on hosts that wipe local disk (e.g. Render) between deployments.
+restore_sqlite_from_mongo()
+
 
 def add_subscription_scope(user_id: int, days: int, added_by: int = 0, language: Optional[str] = None) -> Dict:
     uid = int(user_id)
@@ -607,6 +753,11 @@ def add_subscription_scope(user_id: int, days: int, added_by: int = 0, language:
         )
         conn.commit()
 
+        _mongo_upsert("user_subscriptions", {"user_id": uid, "scope": scope}, {
+            "user_id": uid, "scope": scope, "expiry_timestamp": new_expiry,
+            "days": total_days, "added_by": int(added_by), "created_at": now,
+        })
+
         # Also keep `subscriptions` updated with latest/max expiry for backward compatibility
         cur.execute("SELECT MAX(expiry_timestamp) AS max_exp FROM user_subscriptions WHERE user_id = ?", (uid,))
         max_row = cur.fetchone()
@@ -620,6 +771,11 @@ def add_subscription_scope(user_id: int, days: int, added_by: int = 0, language:
             (uid, max_exp, days, scope, int(added_by), now),
         )
         conn.commit()
+
+        _mongo_upsert("subscriptions", {"user_id": uid}, {
+            "user_id": uid, "expiry_timestamp": max_exp, "days": days,
+            "language": scope, "added_by": int(added_by), "created_at": now,
+        })
 
         return {
             "user_id": uid,
