@@ -324,7 +324,9 @@ def _decorate_button(button, raw):
         if not _warned_style:
             _warned_style = True
             logger.info("Coloured buttons / button icons are not supported by the installed Pyrogram "
-                        "build (needs Bot API 9.4 styles). Buttons are sent without colours.")
+                        "build (needs Bot API 9.4 styles). Buttons are sent without colours. "
+                        "Fix: requirements.txt must install kurigram (not pyrofork) - redeploy with "
+                        "'Clear build cache'.")
         return raw
     style = _norm_style(getattr(button, "_premium_style", None))
     if style is None:

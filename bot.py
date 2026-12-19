@@ -5670,6 +5670,17 @@ async def main():
     except Exception as e:
         log.warning(f"Could not start keep-alive server: {e}")
 
+    try:
+        import importlib.metadata as _md
+        for _lib in ("kurigram", "pyrofork", "pyrogram"):
+            try:
+                log.info(f"Telegram library: {_lib} {_md.version(_lib)}")
+                break
+            except Exception:
+                continue
+    except Exception:
+        pass
+
     async with app:
         me = await app.get_me()
         log.info(f"Bot started: @{me.username}")
@@ -5679,5 +5690,24 @@ async def main():
         await idle()
 
 
+def _run_main():
+    """Runs main() on the event loop the Pyrogram Client was created on.
+
+    The installed Pyrogram build (kurigram) no longer accepts a coroutine in
+    `app.run(...)` ("Run.run() takes 1 positional argument but 2 were given"),
+    which crashed the deploy on start. main() already does start/idle/stop via
+    `async with app`, so it is simply run on the loop directly.
+    """
+    try:
+        loop = asyncio.get_event_loop()
+    except RuntimeError:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+    try:
+        loop.run_until_complete(main())
+    except KeyboardInterrupt:
+        pass
+
+
 if __name__ == "__main__":
-    app.run(main())
+    _run_main()
