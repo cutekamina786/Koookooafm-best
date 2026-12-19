@@ -25,6 +25,10 @@ source .venv/bin/activate
 
 echo "📦 Installing dependencies..."
 pip install --upgrade pip
+# pyrofork and kurigram both install as the `pyrogram` module and will
+# conflict if an old venv still has pyrofork from a previous run — remove
+# it first so the kurigram pin in requirements.txt installs cleanly.
+pip uninstall -y pyrofork >/dev/null 2>&1 || true
 pip install -r requirements.txt
 
 mkdir -p downloads temp

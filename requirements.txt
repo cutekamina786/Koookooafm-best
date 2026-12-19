@@ -1,4 +1,10 @@
-pyrofork>=2.3.0
+# NOTE: pyrofork does NOT implement Telegram's keyboardButtonStyle
+# (the TL feature that adds green/red/blue colours + icons to buttons) —
+# it still speaks an older MTProto layer that predates it. kurigram is an
+# actively maintained Pyrogram fork that does support it, and it is a
+# drop-in replacement: it installs as the same `pyrogram` module, so no
+# code anywhere needs to change — only this requirement line does.
+kurigram>=2.2.25
 TgCrypto==1.2.5
 requests==2.32.3
 python-dotenv==1.0.1
