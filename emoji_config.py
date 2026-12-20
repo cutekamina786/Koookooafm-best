@@ -1,34 +1,4 @@
-"""
-Central Premium (custom) emoji configuration  (same system as the Premium Store bot).
-
-HOW IT WORKS
-------------
-Every entry below is   name -> {"placeholder": <normal emoji>, "emoji_id": <custom emoji id>}
-
-* The bot keeps using the NORMAL emoji everywhere in its texts and buttons.
-* If an entry has a real numeric "emoji_id", every place where that normal emoji appears
-  (messages, captions, help text, a button's leading emoji) is shown as the PREMIUM emoji.
-* If "emoji_id" is empty ("") the normal emoji is shown. Nothing breaks.
-
-TO ADD A PREMIUM EMOJI LATER
-----------------------------
-Put the custom emoji id between the quotes of the entry you want:
-    "emoji_id": "6129932613688764241"
-Restart the bot. That's all. Do NOT invent ids - an empty string is always safe.
-Need an emoji that is not listed? Copy any line, change the name + placeholder, done.
-
-WHO CAN SEND PREMIUM EMOJI
---------------------------
-Telegram shows custom emoji from a bot when the account that OWNS the bot (the one that
-created it in @BotFather) has Telegram Premium. If Telegram refuses a message, the bot
-automatically re-sends it with the normal emoji.
-
-Switch Premium emoji off completely with the env variable:   PREMIUM_EMOJI=false
-Switch coloured (green / red / blue) buttons off with:        COLOR_BUTTONS=false
-
-NOTE: coloured buttons + button icons need a Pyrofork build that knows Bot API 9.4 styles
-(layer 222+). On an older build the buttons are simply shown without colours.
-"""
+#Central Premium (custom) emoji configuration  (same system as the Premium payment bot).
 
 PREMIUM_EMOJIS = {
     # ── your supplied emoji (used in the welcome text) ──────────────────────
@@ -150,9 +120,6 @@ PREMIUM_EMOJIS = {
     "sunglasses":      {"placeholder": "😎",  "emoji_id": "5325559344513691205"},
 
     # ═══════════════════════════════════════════════════════════════════════
-    #  NEW EMOJIS - placeholders only.  Paste the custom emoji id between the
-    #  quotes later ("emoji_id": "1234567890123456789") and restart the bot.
-    #  Empty id = the normal emoji is shown (nothing breaks).
     # ═══════════════════════════════════════════════════════════════════════
     "infinity":        {"placeholder": "♾️", "emoji_id": "5951586995825283745"},
     "refresh":         {"placeholder": "🔄",  "emoji_id": "6334397787400046151"},
@@ -224,9 +191,6 @@ PREMIUM_EMOJIS = {
     "email":           {"placeholder": "📧",  "emoji_id": "5368554037320900698"},
 
     # ═══════════════════════════════════════════════════════════════════════
-    #  EXTRA EMOJIS used by the bot (story card table, buttons, panels) that had no
-    #  entry yet. Paste the custom emoji id between the quotes, restart the bot - done.
-    #  Empty id = the normal emoji is shown (nothing breaks).
     # ═══════════════════════════════════════════════════════════════════════
     "microphone":       {"placeholder": "🎤", "emoji_id": "5294339927318739359"},
     "point_right":      {"placeholder": "👉", "emoji_id": "5415758949129404605"},
