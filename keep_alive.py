@@ -1,12 +1,3 @@
-"""
-Tiny Flask web server that runs alongside the Telegram bot in a background
-thread. Hosts like Render spin down a service that has no open HTTP port
-("sleeping"), so this just gives them something to ping / keep alive.
-
-It does not interact with the bot's logic at all — it only exists so the
-process has a listening port.
-"""
-
 import logging
 import threading
 
@@ -19,7 +10,7 @@ flask_app = Flask(__name__)
 
 @flask_app.route("/")
 def home():
-    return "KuKuFM Telegram Bot is alive and running.", 200
+    return "KuKuFM Telegram Bot is alive and running✅🚀.", 200
 
 
 @flask_app.route("/health")
