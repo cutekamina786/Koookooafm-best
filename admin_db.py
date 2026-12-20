@@ -8,20 +8,6 @@ from config import config
 from config import get_writable_dir
 from mongo_db import get_collection, is_enabled as mongo_is_enabled
 
-# ──────────────────────────────────────────────────────────────────────
-# MongoDB persistence layer for admins / subscriptions / trials / settings.
-#
-# Why: on ephemeral hosts (Render, etc.) the local SQLite file is wiped on
-# every restart/redeploy, so paid users would lose their subscription.
-# MongoDB (Atlas or self-hosted) persists independently of the container,
-# so subscriptions/admins/trials survive restarts when MONGO_URL is set.
-#
-# Design: SQLite stays the source of truth for reads/writes as before
-# (nothing above this changes), but whenever Mongo is configured, every
-# write here is mirrored to Mongo, and on process startup existing Mongo
-# data is restored into the (fresh, empty) local SQLite file. This keeps
-# every existing function signature and call site in bot.py unchanged.
-# ──────────────────────────────────────────────────────────────────────
 
 def _mongo_upsert(coll_name: str, query: dict, doc: dict):
     if not mongo_is_enabled():
