@@ -661,31 +661,30 @@ def _color_label(style_val: str) -> str:
 #   Row 4: Contact Admin (big, green, opens URL)
 DEFAULT_PREMIUM_6_ROWS = [
     [
-        {"text": "🔍 Search", "command": "/search", "color": "primary", "type": "command"},
-        {"text": "💾 Save Stories", "command": "/saved_stories", "color": "success", "type": "command"},
+        {"text": "🔍 Ꮪᴇᴀʀᴄʜ", "command": "/search", "color": "primary", "type": "command"},
+        {"text": "💾 Ꮪᴀᴠᴇ Ꮪᴛᴏʀɪᴇs", "command": "/saved_stories", "color": "success", "type": "command"},
     ],
     [
-        {"text": "🌐 Language", "command": "/lang", "color": "success", "type": "command"},
-        {"text": "📚 Help", "command": "/help", "color": "primary", "type": "command"},
+        {"text": "🌐 Ꮮᴀɴɢᴜᴀɢᴇ", "command": "/lang", "color": "success", "type": "command"},
+        {"text": "📚 Ꮋᴇʟᴘ", "command": "/help", "color": "primary", "type": "command"},
     ],
     [
-        {"text": "⚙️ Admin Panel", "command": "/admin", "color": "danger", "type": "command"},
+        {"text": "⚙️ Ꭺᴅᴍɪɴ Ꮲᴀɴᴇʟ", "command": "/admin", "color": "danger", "type": "command"},
     ],
     [
-        {"text": "📩 Contact Admin", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
+        {"text": "💌 Ꮯᴏɴᴛᴀᴄᴛ Ꭺᴅᴍɪɴ", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
     ],
 ]
 # Normal (no plan) users only get the Contact button.
 DEFAULT_NORMAL_ROWS = [
     [
-        {"text": "📩 Contact Admin", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
+        {"text": "💌 Ꮯᴏɴᴛᴀᴄᴛ Ꭺᴅᴍɪɴ", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
     ],
 ]
 DEFAULT_START_6_ROWS = DEFAULT_PREMIUM_6_ROWS
 
 # Commands that must only be visible/usable for the owner and admins.
 _ADMIN_ONLY_START_CMDS = {"admin"}
-
 
 def _start_btn_cmd_name(sb: dict) -> str:
     cmd = (sb.get("command") or "").strip()
@@ -709,7 +708,7 @@ DEFAULT_PREMIUM_START_TEXT = (
     "💎 **Ꮇᴀɢɪᴄ ᎰᎷ — VIP Premium Access**\n"
     "✨ **Welcome, {mention}!**\n\n"
     "🎧 **Fast Audio Episodes • High-Speed Downloads**\n"
-    "📚 **Search • Save Stories • Language Filter**\n"
+    "📚 **Ꮪᴇᴀʀᴄʜ • Ꮪᴀᴠᴇ Ꮪᴛᴏʀɪᴇs • Ꮮᴀɴɢᴜᴀɢᴇ Filter**\n"
     "💎 **Active Plan:** `{plan}`\n\n"
     "👇 **Tap a button below to get started:**"
 )
@@ -1293,7 +1292,7 @@ def _get_cmk_menu_markup(mode: str) -> InlineKeyboardMarkup:
 
 def _get_cmk_icon_markup(mode: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("⚡ Keep Name As-Is (No Icon)", callback_data=f"cmk_icon:{mode}:skip")],
+        [InlineKeyboardButton("⚡ Keep Name As-it-Is (No Icon)", callback_data=f"cmk_icon:{mode}:skip")],
         [InlineKeyboardButton("❌ Cancel", callback_data="cmk_home:cancel")],
     ])
 
@@ -3132,13 +3131,13 @@ def _build_show_card_colored_rows(slug: str, mode: str, uid: int = 0, state: Opt
     art_text = "✅ Artist" if flags["artist_on"] else "🎤 Artist"
     art_style = "success" if flags["artist_on"] else "primary"
 
-    save_text = "✅ Save Story" if saved_now else "💾 Save Story"
+    save_text = "✅ Save Story" if saved_now else "💾 Save this Story"
     save_style = "success" if saved_now else "primary"
 
     return [
         [
             {"text": "📥 All Episodes", "callback_data": f"show_act:all:{slug}", "style": "primary"},
-            {"text": "🎛 Select Episodes", "callback_data": f"show_act:select:{slug}", "style": "primary"},
+            {"text": "🔢 Select Episodes", "callback_data": f"show_act:select:{slug}", "style": "primary"},
         ],
         [
             {"text": audio_text, "callback_data": f"toggle_mode:{slug}:audio", "style": audio_style},
@@ -3478,7 +3477,7 @@ async def cb_show_action(client: Client, query: CallbackQuery):
         USER_STATE[uid] = st
         await query.answer()
         return await query.message.reply_text(
-            f"🎛 **Select Episodes ({kuku.get_title()})**\n"
+            f"🔢 **Select Episodes ({kuku.get_title()})**\n"
             f"Total Episodes: **{total}**\n\n"
             f"Send episode range now: `1-10`, `5`, `1,3,7`, or `all` (or `/cancel`)."
         )
@@ -5105,7 +5104,7 @@ def build_admin_panel_text(user_id: int) -> str:
         "• `/cancel` — Cancel current action or stop active download\n"
         "• `/help` — Show download guide & usage help\n"
         "• `/whoami` — Show your account, ID, role & subscription status\n\n"
-        "**🛠 Admin Commands (Line by Line with Usage):**\n"
+        "🛠️ **Admin Commands (Line by Line with Usage):**\n"
         "• `/admin` — Open this Admin Dashboard panel\n"
         "• `/cmk` (or `/custom_message_keyboard`) — Customize Normal & Premium Start buttons, colors & layout\n"
         "• `/preset_premium_6` (or `/setprem6`) — Apply the 6-button / Premium Start preset & text\n"
