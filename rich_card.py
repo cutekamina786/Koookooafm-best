@@ -74,7 +74,7 @@ def rich_table_html(data: Sequence[Pair], bordered: bool = True, striped: bool =
 
 
 def build_card_html(title_html: str, rows: Sequence[Pair], hint_html: str = "") -> str:
-    """title paragraph + native table + hint paragraph (the cover image block is added by
+    """title paragraph + native table + hint in a quote block (the cover image block is added by
     send_rich_message / edit_rich_message from `cover_url`).
     `title_html` / `hint_html` are already valid Rich HTML (escape dynamic text with esc())."""
     parts = []
@@ -82,7 +82,7 @@ def build_card_html(title_html: str, rows: Sequence[Pair], hint_html: str = "") 
         parts.append(f"<p>{title_html}</p>")
     parts.append(rich_table_html(rows))
     if hint_html:
-        parts.append(f"<p>{hint_html}</p>")
+        parts.append(f"<blockquote>{hint_html}</blockquote>")      # shown as a Telegram quote
     return "".join(parts)
 
 

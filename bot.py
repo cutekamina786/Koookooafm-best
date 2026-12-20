@@ -3253,7 +3253,7 @@ def format_show_card_html(kuku: KuKuFM, mode: str, uid: int = 0, state: Optional
     for label, value in _show_card_table_rows(kuku, mode):
         lines.append(f"{label}: <b>{_html_esc(str(value)[:70])}</b>")
     lines.append("")
-    lines.append(_CARD_HINT_HTML)
+    lines.append(f"<blockquote>{_CARD_HINT_HTML}</blockquote>")
     return "\n".join(lines)
 
 
@@ -4943,39 +4943,90 @@ async def cmd_removeuser(_, msg: Message):
     await msg.reply_text(f"{Emojis.CHECK} Removed `{uid}` from authorized users.")
 
 
-@app.on_message(filters.command("broadcast") & filters.private)
-@owner_only
-async def cmd_broadcast(_, msg: Message):
-    parts = msg.text.split(maxsplit=1)
-    if len(parts) < 2:
-        return await msg.reply_text("Usage: `/broadcast <message>`")
-
-    text = parts[1].strip()
-    admin_uids = [a["user_id"] for a in db_list_admins()]
-    sub_uids = [s["user_id"] for s in db_list_subscriptions()]
-    all_uids = list(set([config.OWNER_ID] + admin_uids + sub_uids + config.AUTH_USERS))
-
-    status = await msg.reply_text(f"{Emojis.SPARKLES} Broadcasting to {len(all_uids)} users...")
-    sent, failed = 0, 0
-
-    for uid in all_uids:
+def _broadcast_recipients() -> list:
+    """Everybody the bot knows: owner, admins, subscribers, trial users and /adduser users."""
+    ids = {int(config.OWNER_ID)}
+    for getter, key in ((db_list_admins, "user_id"), (db_list_subscriptions, "user_id"), (db_list_trials, "user_id")):
         try:
-            await app.send_message(uid, text)
-            sent += 1
+            for row in getter() or []:
+                if row.get(key):
+                    ids.add(int(row[key]))
+        except Exception as e:
+            log.warning(f"broadcast: could not read {getter.__name__}: {e}")
+    ids.update(int(u) for u in config.AUTH_USERS)
+    return sorted(ids)
+
+
+_BROADCAST_BLOCKED = ("UserIsBlocked", "InputUserDeactivated", "UserDeactivated", "UserDeactivatedBan",
+                      "PeerIdInvalid", "ChatWriteForbidden", "BotMethodInvalid")
+
+
+async def _broadcast_one(client: Client, uid: int, text: str, source: Optional[Message]) -> str:
+    """'sent' | 'blocked' | 'failed' for one recipient (FloodWait is waited out, then retried)."""
+    for attempt in range(3):
+        try:
+            if source is not None:
+                await client.copy_message(uid, source.chat.id, source.id)      # any media, caption, premium emoji
+            else:
+                try:
+                    await client.send_message(uid, text)
+                except FloodWait:
+                    raise
+                except Exception as e_fmt:
+                    if type(e_fmt).__name__ in _BROADCAST_BLOCKED:
+                        raise
+                    await client.send_message(uid, text, parse_mode=None)       # markup was not valid: send as typed
+            return "sent"
         except FloodWait as e:
-            await asyncio.sleep(e.value)
-            try:
-                await app.send_message(uid, text)
-                sent += 1
-            except Exception:
-                failed += 1
-        except Exception:
-            failed += 1
+            await asyncio.sleep(int(getattr(e, "value", 5)) + 1)
+        except Exception as e:
+            if type(e).__name__ in _BROADCAST_BLOCKED:
+                return "blocked"
+            log.warning(f"broadcast to {uid} failed: {type(e).__name__}: {e}")
+            return "failed"
+    return "failed"
+
+
+async def _run_broadcast(client: Client, msg: Message) -> None:
+    text = _command_args_keep_emoji(msg)               # premium emoji kept exactly
+    source = msg.reply_to_message if (not text and msg.reply_to_message) else None
+    if not text and source is None:
+        return await msg.reply_text(
+            "Usage:\n/broadcast your message here\n\n"
+            "or reply to any message (text, photo, video, file ...) with /broadcast to send exactly that message.",
+            parse_mode=None,
+        )
+
+    recipients = _broadcast_recipients()
+    status = await msg.reply_text(f"{Emojis.SPARKLES} Broadcasting to {len(recipients)} users...")
+    counts = {"sent": 0, "blocked": 0, "failed": 0}
+    for i, uid in enumerate(recipients, 1):
+        counts[await _broadcast_one(client, uid, text, source)] += 1
+        await asyncio.sleep(0.05)                      # stay far below Telegram's flood limits
+        if i % 25 == 0 and i < len(recipients):
+            await safe_edit(status, f"{Emojis.SPARKLES} Broadcasting... {i}/{len(recipients)}")
 
     await safe_edit(
         status,
-        f"{Emojis.SPARKLES} **Broadcast complete**\n\n{Emojis.CHECK} Sent: `{sent}`\n{Emojis.CROSS} Failed: `{failed}`",
+        f"{Emojis.SPARKLES} **Broadcast complete**\n\n"
+        f"{Emojis.CHECK} Sent: `{counts['sent']}`\n"
+        f"🚫 Blocked / deleted: `{counts['blocked']}`\n"
+        f"{Emojis.CROSS} Failed: `{counts['failed']}`",
     )
+
+
+@app.on_message(filters.command("broadcast") & filters.private)
+@owner_only
+async def cmd_broadcast(client: Client, msg: Message):
+    log.info(f"/broadcast from {msg.from_user.id}")
+    try:
+        await _run_broadcast(client, msg)
+    except Exception as e:                              # never fail silently
+        log.exception("broadcast failed")
+        try:
+            await msg.reply_text(f"{Emojis.CROSS} Broadcast failed: {type(e).__name__}: {e}", parse_mode=None)
+        except Exception:
+            pass
 
 
 def get_admin_panel_markup(is_owner_user: bool) -> InlineKeyboardMarkup:
