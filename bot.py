@@ -686,6 +686,7 @@ DEFAULT_START_6_ROWS = DEFAULT_PREMIUM_6_ROWS
 # Commands that must only be visible/usable for the owner and admins.
 _ADMIN_ONLY_START_CMDS = {"admin"}
 
+
 def _start_btn_cmd_name(sb: dict) -> str:
     cmd = (sb.get("command") or "").strip()
     if not cmd:
