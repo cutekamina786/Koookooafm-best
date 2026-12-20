@@ -107,7 +107,7 @@ from helpers import (
     download_audio_thumbnail,
 )
 from emojis import Emojis
-from table_format import html_pre_table, visible_length
+import rich_card
 from cache_db import get_cached_file, save_cached_file, delete_cached_file
 from keep_alive import keep_alive
 import premium_emoji
@@ -3233,29 +3233,28 @@ def _show_card_table_rows(kuku: KuKuFM, mode: str) -> list:
     return rows
 
 
+_CARD_HINT_HTML = (
+    "Tap <b>All Episodes</b>, <b>Select Episodes</b>, or reply with range: "
+    "<code>1-10</code>, <code>5</code>, <code>1,3,7</code>, or <code>all</code>"
+)
+
+
+def format_show_card_rich(kuku: KuKuFM, mode: str) -> str:
+    """Story card as Rich HTML for sendRichMessage: title + NATIVE Telegram table + hint.
+    (The cover image block is added by rich_card from the cover URL.)"""
+    title_html = f"{Emojis.HTML_BOOK} <b>{rich_card.esc(kuku.get_title())}</b>"
+    return rich_card.build_card_html(title_html, _show_card_table_rows(kuku, mode), _CARD_HINT_HTML)
+
+
 def format_show_card_html(kuku: KuKuFM, mode: str, uid: int = 0, state: Optional[dict] = None) -> str:
-    """Story card: title line + box-style table (Author / Language / Genres / Episodes / Mode) + hint.
-    Always fits a photo caption (1024 chars): the table is made more compact step by step if needed."""
-    title_line = f"{Emojis.HTML_BOOK} <b>{_html_esc(kuku.get_title())}</b>\n"
-    hint = (
-        "\nTap <b>All Episodes</b>, <b>Select Episodes</b>, or reply with range: "
-        "<code>1-10</code>, <code>5</code>, <code>1,3,7</code>, or <code>all</code>"
-    )
-    rows = _show_card_table_rows(kuku, mode)
-    html_text = ""
-    for opts in (
-        {"max_value_width": 18, "max_lines": 3, "row_separators": True},
-        {"max_value_width": 18, "max_lines": 2, "row_separators": False},
-        {"max_value_width": 16, "max_lines": 1, "row_separators": False},
-    ):
-        html_text = title_line + html_pre_table(rows, **opts) + hint
-        if visible_length(html_text) <= 980:
-            break
-    if visible_length(html_text) > 1020:                     # absurdly long title: shorten it
-        short_title = str(kuku.get_title())[:90].rstrip() + "…"
-        title_line = f"{Emojis.HTML_BOOK} <b>{_html_esc(short_title)}</b>\n"
-        html_text = title_line + html_pre_table(rows, max_value_width=16, max_lines=1, row_separators=False) + hint
-    return html_text
+    """Plain classic-HTML card (label: value lines, NO ascii table). Only used when a native
+    Rich Message can not be used: old cards that are still on screen, or Bot API < 10.1."""
+    lines = [f"{Emojis.HTML_BOOK} <b>{_html_esc(str(kuku.get_title())[:120])}</b>", ""]
+    for label, value in _show_card_table_rows(kuku, mode):
+        lines.append(f"{label}: <b>{_html_esc(str(value)[:70])}</b>")
+    lines.append("")
+    lines.append(_CARD_HINT_HTML)
+    return "\n".join(lines)
 
 
 async def _load_kuku_full(slug: str, lang: str) -> KuKuFM:
@@ -3268,29 +3267,51 @@ async def _load_kuku_full(slug: str, lang: str) -> KuKuFM:
     return kuku
 
 
-def _edit_card_sync(chat_id: int, message_id: int, is_photo: bool, html_text: Optional[str], rows: list) -> bool:
+def _edit_card_sync(chat_id: int, message_id: int, is_photo: bool, rich_html: Optional[str],
+                    plain_html: Optional[str], cover_url: Optional[str], rows: list) -> bool:
     """Edit a story card IN PLACE through the Bot API (coloured buttons).
-    html_text=None -> only the buttons change (Cover / Artist / Save toggles)."""
+    rich_html=None  -> only the buttons change (Cover / Artist / Save toggles).
+    otherwise       -> the card text is rewritten: native Rich Message first (cards sent by
+                       sendRichMessage), classic caption / text edit for older cards."""
     import requests
     base = f"https://api.telegram.org/bot{config.BOT_TOKEN}/"
-    if html_text is None:
-        method, payload = "editMessageReplyMarkup", {}
-    elif is_photo:
-        method, payload = "editMessageCaption", {"caption": _bot_api_html(html_text), "parse_mode": "HTML"}
-    else:
-        method, payload = "editMessageText", {"text": _bot_api_html(html_text), "parse_mode": "HTML"}
-    payload.update({"chat_id": int(chat_id), "message_id": int(message_id)})
     plain_rows = [[{k: v for k, v in b.items() if k != "style"} for b in row] for row in rows]
-    for attempt_rows in (rows, plain_rows):
-        payload["reply_markup"] = {"inline_keyboard": attempt_rows}
-        try:
-            res = requests.post(base + method, json=payload, timeout=10)
-            data = res.json() if res.content else {}
-            if data.get("ok") or "not modified" in str(data.get("description", "")).lower():
+
+    def _classic(method: str, payload: dict) -> bool:
+        payload = dict(payload, chat_id=int(chat_id), message_id=int(message_id))
+        for attempt_rows in (rows, plain_rows):
+            payload["reply_markup"] = {"inline_keyboard": attempt_rows}
+            try:
+                res = requests.post(base + method, json=payload, timeout=10)
+                data = res.json() if res.content else {}
+                if data.get("ok") or "not modified" in str(data.get("description", "")).lower():
+                    return True
+                log.info(f"{method} failed: {data.get('description')}")
+            except Exception as e:
+                log.warning(f"{method} error: {e}")
+        return False
+
+    if rich_html is None:
+        return _classic("editMessageReplyMarkup", {})
+
+    order = ["caption", "rich", "text"] if is_photo else ["rich", "text", "caption"]
+    last_rich_error = None
+    for step in order:
+        if step == "rich":
+            try:
+                rich_card.edit_rich_message(config.BOT_TOKEN, chat_id, message_id, rich_html, rows, cover_url)
                 return True
-            log.warning(f"{method} failed: {data.get('description')}")
-        except Exception as e:
-            log.warning(f"{method} error: {e}")
+            except rich_card.RichMessageError as e:
+                last_rich_error = e
+                log.info(f"Rich edit not possible: {e}")
+        elif step == "caption":
+            if _classic("editMessageCaption", {"caption": _bot_api_html(plain_html), "parse_mode": "HTML"}):
+                return True
+        else:
+            if _classic("editMessageText", {"text": _bot_api_html(plain_html), "parse_mode": "HTML"}):
+                return True
+    if last_rich_error:
+        log.warning(f"Card edit failed (rich: {last_rich_error})")
     return False
 
 
@@ -3298,19 +3319,25 @@ async def _edit_card_inplace(query: CallbackQuery, slug: str, mode: str, uid: in
     """Refresh the card the user just tapped on - same message, no delete / resend."""
     kuku: KuKuFM = st["kuku"]
     rows = _build_show_card_colored_rows(slug, mode, uid=uid, state=st)
-    info_html = format_show_card_html(kuku, mode, uid=uid, state=st) if with_text else None
+    rich_html = plain_html = cover_url = None
+    if with_text:
+        rich_html = format_show_card_rich(kuku, mode)
+        plain_html = format_show_card_html(kuku, mode, uid=uid, state=st)
+        cover_url = _resolve_active_cover_url(uid, kuku, state=st)
     is_photo = bool(getattr(query.message, "photo", None))
-    ok = await asyncio.to_thread(_edit_card_sync, query.message.chat.id, query.message.id, is_photo, info_html, rows)
+    ok = await asyncio.to_thread(
+        _edit_card_sync, query.message.chat.id, query.message.id, is_photo, rich_html, plain_html, cover_url, rows
+    )
     if ok:
         return
-    try:                                         # fallback through the Pyrogram client
+    try:                                         # last resort: Pyrogram client (no colours / no table)
         markup = get_mode_keyboard(slug, mode, uid=uid, state=st)
-        if info_html is None:
+        if plain_html is None:
             await query.message.edit_reply_markup(markup)
         elif is_photo:
-            await query.message.edit_caption(info_html, reply_markup=markup)
+            await query.message.edit_caption(plain_html, reply_markup=markup)
         else:
-            await query.message.edit_text(info_html, reply_markup=markup)
+            await query.message.edit_text(plain_html, reply_markup=markup)
     except Exception as e:
         log.warning(f"Card edit fallback failed: {e}")
 
@@ -3489,6 +3516,29 @@ async def send_show_card(client: Client, chat_id: int, kuku: KuKuFM, mode: str, 
     markup = get_mode_keyboard(kuku.slug, mode, uid=owner_uid, state=st)
     cover_url = _resolve_active_cover_url(owner_uid, kuku, state=st)
     colored_rows = _build_show_card_colored_rows(kuku.slug, mode, uid=owner_uid, state=st)
+
+    # ── 1) NATIVE Telegram table: sendRichMessage (cover + title + real table + coloured buttons) ──
+    rich_error: Optional[Exception] = None
+    try:
+        await asyncio.to_thread(
+            rich_card.send_rich_message, config.BOT_TOKEN, chat_id, format_show_card_rich(kuku, mode),
+            colored_rows, reply_to_msg_id, cover_url or None,
+        )
+        log.info("Show card sent as native Rich Message")
+        if status_msg:
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+        return
+    except Exception as e_rich:
+        rich_error = e_rich
+        log.error(f"sendRichMessage failed - falling back to the classic card: {e_rich}")
+
+    # ── 2) classic card (plain label: value lines, no ascii table) - keeps the bot usable ──
+    if rich_error is not None and (is_owner(owner_uid) or is_admin(owner_uid)):
+        err_txt = getattr(rich_error, "description", None) or str(rich_error)
+        info_html += f"\n\n⚠️ <i>Native table unavailable: {_html_esc(err_txt[:120])}</i>"
 
     if cover_url:
         try:
