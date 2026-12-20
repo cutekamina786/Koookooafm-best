@@ -14,8 +14,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY requirements.txt .
-# pyrofork and kurigram both install as the `pyrogram` module — make sure
-# no stale pyrofork is present before installing the kurigram pin below.
 RUN pip uninstall -y pyrofork >/dev/null 2>&1 || true
 RUN pip install --no-cache-dir -r requirements.txt
 
