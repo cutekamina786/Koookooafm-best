@@ -177,6 +177,104 @@ def _extract_cover_url(channel: Dict[str, Any]) -> str:
     return ""
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# Author / metadata extraction helpers (force-load of author name + cover)
+# ─────────────────────────────────────────────────────────────────────────────
+_AUTHOR_KEYS = (
+    "author", "author_name", "authors", "writer", "writer_name", "creator", "creator_name",
+    "created_by", "narrator", "artist", "publisher",
+)
+_ROOT_AUTHOR_KEYS = ("author", "author_name", "authors", "writer", "creator")
+_NO_NAME_VALUES = {"", "unknown", "none", "null", "n/a", "na", "-", "--", "undefined", "nan"}
+
+
+def _clean_name(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    return "" if text.lower() in _NO_NAME_VALUES else text
+
+
+def _name_from_obj(obj: Any, _depth: int = 0) -> str:
+    """Person name out of a string / dict / list as the KuKu API returns it."""
+    if obj is None or _depth > 3:
+        return ""
+    if isinstance(obj, str):
+        return _clean_name(obj)
+    if isinstance(obj, (int, float, bool)):
+        return ""
+    if isinstance(obj, list):
+        names = []
+        for item in obj:
+            nm = _name_from_obj(item, _depth + 1)
+            if nm and nm not in names:
+                names.append(nm)
+            if len(names) >= 2:
+                break
+        return ", ".join(names)
+    if isinstance(obj, dict):
+        for key in ("name", "title", "full_name", "display_name", "author_name", "username", "nickname"):
+            nm = _clean_name(obj.get(key)) if isinstance(obj.get(key), str) else ""
+            if nm:
+                return nm
+        first = _clean_name(obj.get("first_name"))
+        last = _clean_name(obj.get("last_name"))
+        if first or last:
+            return f"{first} {last}".strip()
+        for key in ("user", "profile", "author", "creator"):
+            if isinstance(obj.get(key), (dict, list)):
+                nm = _name_from_obj(obj.get(key), _depth + 1)
+                if nm:
+                    return nm
+    return ""
+
+
+def _extract_author(channel: Any, root: Any = None) -> str:
+    """Author of a show: the show object first, then the response root, then a deep search of
+    the show object (breadth first, so the nearest 'author' wins)."""
+    for obj, keys in ((channel, _AUTHOR_KEYS), (root, _ROOT_AUTHOR_KEYS)):
+        if isinstance(obj, dict):
+            for key in keys:
+                if key in obj:
+                    nm = _name_from_obj(obj.get(key))
+                    if nm:
+                        return nm
+    if isinstance(channel, dict):
+        queue = [channel]
+        seen = 0
+        while queue and seen < 400:
+            node = queue.pop(0)
+            seen += 1
+            if isinstance(node, dict):
+                for key in ("author", "author_name", "writer", "creator", "creator_name"):
+                    if key in node:
+                        nm = _name_from_obj(node.get(key))
+                        if nm:
+                            return nm
+                queue.extend(v for v in node.values() if isinstance(v, (dict, list)))
+            elif isinstance(node, list):
+                queue.extend(v for v in node[:20] if isinstance(v, (dict, list)))
+    return ""
+
+
+def _find_node_by_slug(obj: Any, slug: str, show_id: str = "") -> Optional[Dict[str, Any]]:
+    """Breadth first search of a JSON tree for the dict that describes the show `slug`."""
+    slug = (slug or "").strip().lower()
+    show_id = str(show_id or "").strip()
+    queue = [obj]
+    seen = 0
+    while queue and seen < 3000:
+        node = queue.pop(0)
+        seen += 1
+        if isinstance(node, dict):
+            node_slug = str(node.get("slug") or "").strip().lower()
+            node_id = str(node.get("id") or "").strip()
+            if (slug and node_slug == slug) or (show_id and node_id == show_id and node.get("title")):
+                return node
+            queue.extend(v for v in node.values() if isinstance(v, (dict, list)))
+        elif isinstance(node, list):
+            queue.extend(v for v in node if isinstance(v, (dict, list)))
+    return None
+
+
 def _parse_shows_from_payload(data: Any) -> List[Dict[str, Any]]:
     if not isinstance(data, dict):
         return []
@@ -620,7 +718,8 @@ class KuKuFM:
 
         self.show_id: Optional[str] = None
         self.title: str = "Unknown Show"
-        self.author: str = "Unknown"
+        self.author: str = ""
+        self.genres: str = ""
         self.language: str = ""
         self.description: str = ""
         self.cover_url: str = ""
@@ -673,33 +772,7 @@ class KuKuFM:
                 channel = channel["channel"]
             self.show_id = str(channel.get("id") or self.slug)
             self.title = channel.get("title") or self.slug
-            author = (
-                channel.get("author")
-                or channel.get("creator")
-                or channel.get("artist")
-                or channel.get("narrator")
-                or channel.get("publisher")
-                or {}
-            )
-            if isinstance(author, dict):
-                self.author = (
-                    author.get("name")
-                    or author.get("title")
-                    or author.get("full_name")
-                    or author.get("username")
-                    or ""
-                )
-            elif isinstance(author, list) and author:
-                first_a = author[0]
-                if isinstance(first_a, dict):
-                    self.author = first_a.get("name") or first_a.get("title") or ""
-                else:
-                    self.author = str(first_a)
-            elif author:
-                self.author = str(author)
-            else:
-                self.author = ""
-            self.author = self.author.strip()
+            self.author = _extract_author(channel, data)
             raw_lang = extract_show_language(channel) or (self.preferred_lang if self.preferred_lang not in ("all", "any") else "")
             self.language = normalize_lang_name(raw_lang).title() if raw_lang else ""
             self.genres = _extract_show_genres(channel, data)
@@ -775,11 +848,11 @@ class KuKuFM:
                 if not self.cover_url:
                     self.cover_url = _extract_cover_url(ch_obj)
                 if not self.author:
-                    a_obj = ch_obj.get("author") or ch_obj.get("creator") or ch_obj.get("artist") or {}
-                    if isinstance(a_obj, dict):
-                        self.author = (a_obj.get("name") or a_obj.get("title") or "").strip()
-                    elif a_obj:
-                        self.author = str(a_obj).strip()
+                    self.author = _extract_author(ch_obj, data)
+                if not self.language:
+                    _l = extract_show_language(ch_obj)
+                    if _l:
+                        self.language = normalize_lang_name(_l).title()
 
             batch = (
                 data.get("episodes")
@@ -812,6 +885,132 @@ class KuKuFM:
                     max_cached = max(self._episode_cache.keys())
                     if max_cached > self.total_episodes:
                         self.total_episodes = max_cached
+
+    # ------------------------------------------------------------------
+    # Force-load of the metadata (author, cover, genres, language)
+    # ------------------------------------------------------------------
+    def _meta_missing(self) -> bool:
+        return (not self.cover_url) or (not self.author) or (not self.get_genres()) or (not self.language)
+
+    def _merge_show_dict(self, node: Any, root: Any = None) -> None:
+        """Fill ONLY the fields that are still empty from a show dict (search hit, channel API, page data)."""
+        if not isinstance(node, dict):
+            return
+        if isinstance(node.get("channel"), dict):
+            node = node["channel"]
+        elif isinstance(node.get("show"), dict):
+            node = node["show"]
+        if not self.author:
+            self.author = _extract_author(node, root)
+        if not self.cover_url:
+            self.cover_url = _extract_cover_url(node)
+        if not self.get_genres():
+            self.genres = _extract_show_genres(node, root if isinstance(root, dict) else None)
+        if not self.language:
+            raw_l = extract_show_language(node)
+            if raw_l:
+                self.language = normalize_lang_name(raw_l).title()
+        if (not self.title or self.title == self.slug) and node.get("title"):
+            self.title = str(node.get("title")).strip()
+        if not self.total_episodes:
+            try:
+                self.total_episodes = int(node.get("n_episodes") or node.get("episodes_count")
+                                          or node.get("total_episodes") or 0)
+            except (TypeError, ValueError):
+                pass
+
+    def ensure_metadata(self) -> None:
+        """Make sure author + cover (+ genres / language) are loaded. Safe to call many times,
+        never raises. Tries the channel API variants, then the search API, then the web page."""
+        if getattr(self, "_meta_checked", False) or not self._meta_missing():
+            return
+        self._meta_checked = True
+        lang = self.preferred_lang if self.preferred_lang not in ("all", "any", "") else ""
+        hdrs = self._lang_headers()
+        cks = self._lang_cookies()
+
+        # A) channel API: other versions / with and without language / slug and numeric id
+        try:
+            idents = []
+            for cand in (self.show_id, self.slug):
+                if cand and str(cand).strip() and str(cand).strip() not in idents:
+                    idents.append(str(cand).strip())
+            qs_variants = ([f"?lang={lang}&preferred_lang={lang}"] if lang else []) + [""]
+            for ident in idents:
+                for ver in ("v2.3", "v2.4"):
+                    for qs in qs_variants:
+                        try:
+                            r = self.session.get(f"https://kukufm.com/api/{ver}/channels/{ident}/{qs}",
+                                                 headers=hdrs, cookies=cks, timeout=8)
+                            if r.ok:
+                                data = r.json()
+                                if isinstance(data, dict):
+                                    self._merge_show_dict(data.get("channel") or data.get("show")
+                                                          or data.get("data") or data, data)
+                        except Exception:
+                            continue
+                        if not self._meta_missing():
+                            return
+        except Exception:
+            pass
+
+        # B) search API: the search result of this very show carries author + image
+        try:
+            query = self.title if (self.title and self.title != self.slug) else self.slug.replace("-", " ")
+            for pass_lang in ([lang] if lang else []) + [None]:
+                for show in self.session._query_search_endpoint(query, pass_lang):
+                    if str(show.get("slug") or "").lower() == self.slug.lower() \
+                            or (self.show_id and str(show.get("id") or "") == str(self.show_id)):
+                        self._merge_show_dict(show)
+                        break
+                if not self._meta_missing():
+                    return
+        except Exception:
+            pass
+
+        # C) the public web page of the show (embedded page data + meta tags)
+        try:
+            page_headers = {"accept": "text/html,application/xhtml+xml", "content-type": "text/html"}
+            html_text = ""
+            for page_url in (f"https://kukufm.com/show/{self.slug}", f"https://kukufm.com/show/{self.slug}/"):
+                r = self.session.get(page_url, headers=page_headers, timeout=10)
+                if r.ok and r.text:
+                    html_text = r.text
+                    break
+            if html_text:
+                m = re.search(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', html_text, flags=re.S)
+                if m:
+                    try:
+                        page_json = json.loads(m.group(1))
+                        node = _find_node_by_slug(page_json, self.slug, self.show_id or "")
+                        if node:
+                            self._merge_show_dict(node, page_json)
+                    except Exception:
+                        pass
+                if not self.author:
+                    for pat in (
+                        r'<meta[^>]+name=["\']author["\'][^>]+content=["\']([^"\']+)["\']',
+                        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']author["\']',
+                        r'"author"\s*:\s*\{[^{}]*?"name"\s*:\s*"([^"]+)"',
+                        r'"author"\s*:\s*"([^"]+)"',
+                    ):
+                        mm = re.search(pat, html_text)
+                        nm = _clean_name(mm.group(1)) if mm else ""
+                        if nm:
+                            self.author = nm
+                            break
+                if not self.cover_url:
+                    for pat in (
+                        r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']',
+                        r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']',
+                    ):
+                        mm = re.search(pat, html_text)
+                        if mm and mm.group(1).strip():
+                            u = mm.group(1).strip().replace("&amp;", "&")
+                            self.cover_url = ("https:" + u) if u.startswith("//") else u
+                            break
+        except Exception:
+            pass
 
     def pre_fetch_episodes(self, indices: List[int]):
         needed = {

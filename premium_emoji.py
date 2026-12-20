@@ -18,10 +18,20 @@ WHAT IT DOES
 * If Telegram refuses a Premium version of a message, it is re-sent with normal emoji.
 * Existing handlers are untouched: install() wraps the Client send / edit methods once.
 
+COLOUR BRIDGE (works on every Pyrogram / Pyrofork / Kurigram build)
+------------------------------------------------------------------
+Buttons that go through Client.send_message / edit_message_text / send_photo / ... are coloured
+by the library when it knows Bot API 9.4 styles. When it does not (or silently ignores them) the
+message is coloured right after sending with ONE Bot API call (editMessageReplyMarkup, the same
+call the hand written Bot API cards already use). The bridge learns by itself: as soon as
+Telegram answers "message is not modified" the library already coloured the buttons and the
+extra call is skipped from then on.
+
 ENV SWITCHES
 ------------
     PREMIUM_EMOJI=false   -> normal emoji everywhere
     COLOR_BUTTONS=false   -> no button colours / icons
+    COLOR_BRIDGE=off      -> never use the Bot API bridge   (auto = default, always = every message)
 
 REQUIREMENT FOR BUTTON COLOURS / ICONS
 --------------------------------------
@@ -233,10 +243,14 @@ _STYLE_FLAGS = {"primary": "bg_primary", "danger": "bg_danger", "success": "bg_s
 _STYLE_ALIASES = {"blue": "primary", "red": "danger", "green": "success"}
 
 _DANGER_WORDS = ("back", "close", "cancel", "logout", "log out", "delete", "remove", "stop",
-                 "reject", "decline", "exit", "clear", "return", "no")
+                 "reject", "decline", "exit", "clear", "return", "no", "clear all", "reset",
+                 "unset", "disable", "ban", "revoke")
 _SUCCESS_WORDS = ("buy", "upgrade", "pay", "paid", "join", "yes", "confirm", "next", "approve",
                   "activate", "premium", "try again", "retry", "login", "connect", "start", "done",
-                  "save", "apply", "select all", "open")
+                  "save", "saved", "apply", "select all", "open", "add", "search", "download",
+                  "all", "audio", "play", "contact", "plans", "trial", "free", "refresh",
+                  "preview", "create", "new", "enable", "top", "left", "right", "below", "down",
+                  "set", "update", "continue", "proceed", "go")
 
 
 def _plain_label(label: str) -> str:
@@ -244,16 +258,26 @@ def _plain_label(label: str) -> str:
 
 
 def auto_style(label: str, callback_data: Any = None) -> str:
-    """Colour picked from the button label (used when no colour was chosen explicitly)."""
+    """Colour picked from the button label (used when no colour was chosen explicitly).
+
+    red   = back / close / cancel / remove / clear ...
+    green = add / save / search / start / confirm / next ...
+    blue  = everything else, but a stable share of the neutral labels is green too, so a
+            menu never ends up one single colour (same label = same colour every time)."""
+    import zlib
     words = " " + " ".join(_plain_label(label).split()) + " "
     data = callback_data.decode("utf-8", "ignore") if isinstance(callback_data, (bytes, bytearray)) \
         else str(callback_data or "")
     data = data.lower()
-    if any(f" {w} " in words for w in _DANGER_WORDS) or data.startswith(("close", "cancel")):
+    if any(f" {w} " in words for w in _DANGER_WORDS) or data.startswith(("close", "cancel", "admin_close", "srch_close")):
         return "danger"
-    if any(f" {w} " in words for w in _SUCCESS_WORDS) or data.startswith(("buy", "fs_retry")):
+    lead = (label or "").lstrip()
+    if lead.startswith(("🔙", "👈")):
+        return "danger"
+    if lead.startswith("✅") or any(f" {w} " in words for w in _SUCCESS_WORDS) \
+            or data.startswith(("buy", "fs_retry")):
         return "success"
-    return "primary"
+    return "success" if zlib.crc32(words.strip().encode("utf-8")) % 3 == 0 else "primary"
 
 
 def _norm_style(style: Optional[str]) -> Optional[str]:
@@ -379,6 +403,8 @@ def _patch_buttons() -> bool:
 class _State:
     failures = 0
     disabled = False
+    bridge_same = 0          # consecutive "message is not modified" answers of the colour bridge
+    native_ok = False        # True once the library itself is known to colour the buttons
 
 
 _suspended: "contextvars.ContextVar[bool]" = contextvars.ContextVar("premium_emoji_suspended", default=False)
@@ -510,29 +536,197 @@ def _premiumize(self, bound, text_arg: str) -> bool:
     return changed
 
 
+def _markup_arg(sig, self, args, kwargs):
+    """The InlineKeyboardMarkup passed to a wrapped send / edit call (or None)."""
+    from pyrogram.types import InlineKeyboardMarkup
+    bound = sig.bind(self, *args, **kwargs)
+    markup = bound.arguments.get("reply_markup")
+    return markup if isinstance(markup, InlineKeyboardMarkup) else None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Colour bridge: colours a message that the library sent without button styles
+# ─────────────────────────────────────────────────────────────────────────────
+
+def bridge_mode() -> str:
+    mode = os.environ.get("COLOR_BRIDGE", "auto").strip().lower()
+    if mode in ("0", "false", "no", "off", "never"):
+        return "off"
+    if mode in ("always", "on", "true", "1", "yes"):
+        return "always"
+    return "auto"
+
+
+def bridge_enabled() -> bool:
+    if not buttons_enabled():
+        return False
+    mode = bridge_mode()
+    if mode == "off":
+        return False
+    if mode == "auto" and _State.native_ok:
+        return False
+    return True
+
+
+def _button_to_api(button) -> Optional[dict]:
+    """Pyrogram InlineKeyboardButton -> Bot API dict (None = a button kind the bridge can't copy)."""
+    text = str(getattr(button, "text", "") or "")
+    if not text:
+        return None
+    for attr in ("login_url", "user_id", "pay", "callback_game", "copy_text",
+                 "switch_inline_query_chosen_chat"):
+        if getattr(button, attr, None):
+            return None
+    entry: Dict[str, Any] = {}
+    data = getattr(button, "callback_data", None)
+    url = getattr(button, "url", None)
+    web_app = getattr(button, "web_app", None)
+    sw = getattr(button, "switch_inline_query", None)
+    sw_cur = getattr(button, "switch_inline_query_current_chat", None)
+    if data is not None:
+        if isinstance(data, (bytes, bytearray)):
+            data = bytes(data).decode("utf-8", "ignore")
+        entry["callback_data"] = str(data)
+    elif url:
+        entry["url"] = str(url)
+    elif web_app is not None and getattr(web_app, "url", None):
+        entry["web_app"] = {"url": str(web_app.url)}
+    elif sw is not None:
+        entry["switch_inline_query"] = str(sw)
+    elif sw_cur is not None:
+        entry["switch_inline_query_current_chat"] = str(sw_cur)
+    else:
+        return None
+    style = _norm_style(getattr(button, "_premium_style", None)) or auto_style(text, data)
+    icon_id = None
+    if is_active():
+        new_text, icon_id = split_button_emoji(text)
+        if icon_id:
+            text = new_text
+    entry["text"] = text
+    entry["style"] = style
+    if icon_id:
+        entry["icon_custom_emoji_id"] = str(icon_id)
+    return entry
+
+
+def markup_to_api_rows(markup) -> Optional[list]:
+    rows = []
+    for row in getattr(markup, "inline_keyboard", None) or []:
+        out = []
+        for button in row:
+            item = _button_to_api(button)
+            if item is None:
+                return None
+            out.append(item)
+        if out:
+            rows.append(out)
+    return rows or None
+
+
+def _bridge_post(token: str, chat_id: int, message_id: int, rows: list) -> str:
+    import requests
+    url = f"https://api.telegram.org/bot{token}/editMessageReplyMarkup"
+    attempts = [rows]
+    if any("icon_custom_emoji_id" in b for row in rows for b in row):
+        attempts.append([[{k: v for k, v in b.items() if k != "icon_custom_emoji_id"} for b in row]
+                         for row in rows])
+    verdict = "error"
+    for attempt in attempts:
+        try:
+            res = requests.post(url, json={"chat_id": chat_id, "message_id": message_id,
+                                           "reply_markup": {"inline_keyboard": attempt}}, timeout=10)
+            data = res.json() if res.content else {}
+        except Exception as exc:                      # network problem: never break the bot
+            logger.debug("Colour bridge request failed (%s)", exc)
+            return "error"
+        if data.get("ok"):
+            return "ok"
+        desc = str(data.get("description", "")).lower()
+        if "not modified" in desc:
+            return "same"
+        logger.debug("Colour bridge refused: %s", desc)
+        verdict = desc
+    return verdict
+
+
+_bridge_tasks: set = set()
+
+
+async def _bridge_task(token: str, chat_id: int, message_id: int, rows: list) -> None:
+    import asyncio
+    verdict = await asyncio.to_thread(_bridge_post, token, chat_id, message_id, rows)
+    if verdict == "same":
+        _State.bridge_same += 1
+        if _State.bridge_same >= 3:
+            if not _State.native_ok:
+                logger.info("Button colours: the Pyrogram build colours buttons itself - "
+                            "colour bridge switched off (COLOR_BRIDGE=always keeps it on).")
+            _State.native_ok = True
+    elif verdict == "ok":
+        _State.bridge_same = 0
+        _State.native_ok = False
+
+
+def schedule_bridge(client, result, markup) -> None:
+    """Colour the buttons of the message `result` (fire and forget, never raises)."""
+    try:
+        if markup is None or not bridge_enabled():
+            return
+        chat = getattr(result, "chat", None)
+        message_id = getattr(result, "id", None)
+        token = getattr(client, "bot_token", None)
+        if not (chat and message_id and token):
+            return
+        rows = markup_to_api_rows(markup)
+        if not rows:
+            return
+        import asyncio
+        task = asyncio.get_running_loop().create_task(
+            _bridge_task(token, int(chat.id), int(message_id), rows))
+        _bridge_tasks.add(task)
+        task.add_done_callback(_bridge_tasks.discard)
+    except Exception as exc:  # pragma: no cover
+        logger.debug("Colour bridge skipped (%s)", exc)
+
+
+async def _call_with_premium(original, sig, self, args, kwargs, text_arg: str):
+    """The original send / edit call, with Premium emoji when they are active (+ fallback)."""
+    if not is_active() or _suspended.get():
+        return await original(self, *args, **kwargs)
+    try:
+        bound = sig.bind(self, *args, **kwargs)
+        changed = _premiumize(self, bound, text_arg)
+    except Exception as exc:  # never let the emoji layer break a message
+        logger.debug("Premium emoji skipped (%s)", exc)
+        changed = False
+    if not changed:
+        return await original(self, *args, **kwargs)
+    try:
+        result = await original(*bound.args, **bound.kwargs)
+    except Exception as exc:
+        if not _looks_like_emoji_error(exc):
+            raise
+        _note_failure(exc)
+        return await original(self, *args, **kwargs)      # same message, normal emoji
+    _note_success()
+    return result
+
+
 def _make_wrapper(original, text_arg: str):
     sig = inspect.signature(original)
 
     @functools.wraps(original)
     async def wrapper(self, *args, **kwargs):
-        if (not is_active() or _suspended.get() or not getattr(self, "bot_token", None)):
-            return await original(self, *args, **kwargs)     # user sessions / disabled: untouched
+        if not getattr(self, "bot_token", None):
+            return await original(self, *args, **kwargs)     # user sessions: untouched
         try:
-            bound = sig.bind(self, *args, **kwargs)
-            changed = _premiumize(self, bound, text_arg)
-        except Exception as exc:  # never let the emoji layer break a message
-            logger.debug("Premium emoji skipped (%s)", exc)
-            changed = False
-        if not changed:
-            return await original(self, *args, **kwargs)
-        try:
-            result = await original(*bound.args, **bound.kwargs)
-        except Exception as exc:
-            if not _looks_like_emoji_error(exc):
-                raise
-            _note_failure(exc)
-            return await original(self, *args, **kwargs)      # same message, normal emoji
-        _note_success()
+            markup = _markup_arg(sig, self, args, kwargs)
+        except Exception:
+            markup = None
+        result = await _call_with_premium(original, sig, self, args, kwargs, text_arg)
+        if markup is not None:
+            schedule_bridge(self, result, markup)
         return result
 
     wrapper._premium_wrapped = True  # type: ignore[attr-defined]
@@ -553,10 +747,11 @@ def install() -> None:
             continue
         setattr(Client, name, _make_wrapper(original, text_arg))
         patched.append(name)
-    original = getattr(Client, "edit_message_media", None)
-    if original is not None and not getattr(original, "_premium_wrapped", False):
-        setattr(Client, "edit_message_media", _make_wrapper(original, "__none__"))
-        patched.append("edit_message_media")
+    for extra in ("edit_message_media", "edit_message_reply_markup"):
+        original = getattr(Client, extra, None)
+        if original is not None and not getattr(original, "_premium_wrapped", False):
+            setattr(Client, extra, _make_wrapper(original, "__none__"))
+            patched.append(extra)
     try:
         _patch_buttons()
     except Exception as exc:  # pragma: no cover

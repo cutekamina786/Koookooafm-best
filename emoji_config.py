@@ -222,6 +222,31 @@ PREMIUM_EMOJIS = {
     "briefcase":       {"placeholder": "💼",  "emoji_id": "5445221832074483553"},
     "calendar_spiral": {"placeholder": "🗓",   "emoji_id": "5251537301154062376"},
     "email":           {"placeholder": "📧",  "emoji_id": "5368554037320900698"},
+
+    # ═══════════════════════════════════════════════════════════════════════
+    #  EXTRA EMOJIS used by the bot (story card table, buttons, panels) that had no
+    #  entry yet. Paste the custom emoji id between the quotes, restart the bot - done.
+    #  Empty id = the normal emoji is shown (nothing breaks).
+    # ═══════════════════════════════════════════════════════════════════════
+    "microphone":       {"placeholder": "🎤", "emoji_id": ""},
+    "point_right":      {"placeholder": "👉", "emoji_id": ""},
+    "control_knobs":    {"placeholder": "🎛", "emoji_id": ""},
+    "inbox_tray":       {"placeholder": "📥", "emoji_id": ""},
+    "white_circle":     {"placeholder": "⚪", "emoji_id": ""},
+    "headphone":        {"placeholder": "🎧", "emoji_id": ""},
+    "test_tube":        {"placeholder": "🧪", "emoji_id": ""},
+    "camera":           {"placeholder": "📷", "emoji_id": ""},
+    "arrow_up":         {"placeholder": "⬆️", "emoji_id": ""},
+    "diamond_dot":      {"placeholder": "💠", "emoji_id": ""},
+    "music_note":       {"placeholder": "🎵", "emoji_id": ""},
+    "point_left":       {"placeholder": "👈", "emoji_id": ""},
+    "art":              {"placeholder": "🎨", "emoji_id": ""},
+    "round_pushpin":    {"placeholder": "📍", "emoji_id": ""},
+    "radio_button":     {"placeholder": "🔘", "emoji_id": ""},
+    "file_folder":      {"placeholder": "📁", "emoji_id": ""},
+    "id_card":          {"placeholder": "🪪", "emoji_id": ""},
+    "performing_arts":  {"placeholder": "🎭", "emoji_id": ""},
+    "speaking_head":    {"placeholder": "🗣", "emoji_id": ""},
 }
 
 

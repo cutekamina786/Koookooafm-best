@@ -22,11 +22,23 @@ def _sanitize_thumb_file(path_str: Optional[str]) -> Optional[str]:
 
 
 def _resolve_user_thumb_path(uid: int, fallback_path: Optional[str]) -> Optional[str]:
+    """Path of the user's custom cover (/set_thumb) as a Telegram-ready JPEG, or the cleaned
+    `fallback_path` when the user has no custom cover / it can not be downloaded.
+    The local copy is named after the file_id, so a new /set_thumb photo is never served from
+    an old cached file."""
     clean_fallback = _sanitize_thumb_file(fallback_path)
     custom_fid = _get_user_thumb(uid)
     if not custom_fid:
         return clean_fallback
-    out_file = config.TEMP_DIR / f"custom_meta_thumb_{int(uid)}.jpg"
+    import hashlib
+    key = hashlib.sha1(custom_fid.encode("utf-8")).hexdigest()[:12]
+    out_file = config.TEMP_DIR / f"custom_meta_thumb_{int(uid)}_{key}.jpg"
+    try:
+        for old in config.TEMP_DIR.glob(f"*custom_meta_thumb_{int(uid)}*"):
+            if key not in old.name:
+                old.unlink(missing_ok=True)          # leftovers of an earlier cover
+    except Exception:
+        pass
     try:
         if out_file.exists() and out_file.stat().st_size > 64:
             cleaned = _sanitize_thumb_file(str(out_file))
@@ -59,6 +71,14 @@ def _resolve_user_thumb_path(uid: int, fallback_path: Optional[str]) -> Optional
     return clean_fallback
 
 
+def _episode_thumb_path(uid: int, default_path: Optional[str], cover_on: bool) -> Optional[str]:
+    """Thumbnail for one uploaded episode (audio AND video use this):
+    custom /set_thumb cover only when the Cover button is ON, otherwise the default story image."""
+    if cover_on and _get_user_thumb(uid):
+        return _resolve_user_thumb_path(uid, default_path)
+    return default_path
+
+
 import asyncio
 import email.utils
 import logging
@@ -87,6 +107,7 @@ from helpers import (
     download_audio_thumbnail,
 )
 from emojis import Emojis
+from table_format import html_pre_table, visible_length
 from cache_db import get_cached_file, save_cached_file, delete_cached_file
 from keep_alive import keep_alive
 import premium_emoji
@@ -476,7 +497,7 @@ async def load_and_show_target(
     status = await msg.reply_text("🔎 Loading show info...")
 
     try:
-        kuku = await asyncio.to_thread(KuKuFM, target, kuku_session, None, effective_lang)
+        kuku = await _load_kuku_full(target, effective_lang)
     except Exception as e:
         log.exception("show load failed")
         return await safe_edit(status, f"{Emojis.CROSS} Failed to load show:\n`{str(e) or type(e).__name__}`")
@@ -641,15 +662,21 @@ def _color_label(style_val: str) -> str:
 DEFAULT_PREMIUM_6_ROWS = [
     [
         {"text": "🔍 Search", "command": "/search", "color": "primary", "type": "command"},
-        {"text": "💾 Save Stories", "command": "/saved_stories", "color": "primary", "type": "command"},
+        {"text": "💾 Save Stories", "command": "/saved_stories", "color": "success", "type": "command"},
     ],
     [
-        {"text": "🌐 Language", "command": "/lang", "color": "primary", "type": "command"},
+        {"text": "🌐 Language", "command": "/lang", "color": "success", "type": "command"},
         {"text": "📚 Help", "command": "/help", "color": "primary", "type": "command"},
     ],
     [
-        {"text": "⚙️ Admin Panel", "command": "/admin", "color": "primary", "type": "command"},
+        {"text": "⚙️ Admin Panel", "command": "/admin", "color": "danger", "type": "command"},
     ],
+    [
+        {"text": "📩 Contact Admin", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
+    ],
+]
+# Normal (no plan) users only get the Contact button.
+DEFAULT_NORMAL_ROWS = [
     [
         {"text": "📩 Contact Admin", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
     ],
@@ -705,10 +732,36 @@ def apply_start_6_layout_once() -> None:
     if (db_get_setting("start_layout_6btn_v2", "") or "").strip() == "1":
         return
     _save_start_buttons("premium", DEFAULT_START_6_ROWS)
-    _save_start_buttons("normal", DEFAULT_START_6_ROWS)
+    _save_start_buttons("normal", DEFAULT_NORMAL_ROWS)
     db_set_setting("premium_preset_v70_applied", "1")
     db_set_setting("start_buttons_2col_v1", "1")   # keep the old 2-col migration from re-pairing the new rows
     db_set_setting("start_layout_6btn_v2", "1")
+
+
+def apply_start_layout_v3_once() -> None:
+    """One time (flag):
+      * NORMAL /start  -> only the Contact button (Help / Save Stories / Search / Language removed).
+      * PREMIUM /start (also owner / admins, + Admin Panel for them) -> same buttons as before, now in
+        mixed blue / green / red. Only a layout that is still the untouched all-blue default is
+        recoloured; a layout the owner already customised with /cmk keeps its own colours.
+    After this the owner/admins can still edit everything with /cmk."""
+    if (db_get_setting("start_layout_v3_mixed", "") or "").strip() == "1":
+        return
+    _save_start_buttons("normal", DEFAULT_NORMAL_ROWS)
+    rows = _load_start_button_rows("premium")
+    if not rows:
+        _save_start_buttons("premium", DEFAULT_PREMIUM_6_ROWS)
+    else:
+        cmd_buttons = [b for row in rows for b in row if b.get("command")]
+        if cmd_buttons and all((b.get("color") or "primary") == "primary" for b in cmd_buttons):
+            palette = {"search": "primary", "saved_stories": "success", "saves": "success",
+                       "lang": "success", "language": "success", "help": "primary", "admin": "danger"}
+            for row in rows:
+                for b in row:
+                    if b.get("command"):
+                        b["color"] = palette.get(_start_btn_cmd_name(b), "success")
+            _save_start_buttons("premium", rows)
+    db_set_setting("start_layout_v3_mixed", "1")
 
 
 def migrate_start_buttons_two_per_row() -> None:
@@ -738,7 +791,7 @@ async def cmd_preset_premium_6(_, msg: Message):
     db_set_setting("start_text_premium", DEFAULT_PREMIUM_START_TEXT)
     db_set_setting("premium_preset_v70_applied", "1")
     await msg.reply_text(
-        f"{Emojis.CHECK} Applied the **Premium Start** layout (Search + Save Stories | Language + Help | Admin Panel (admins only) | Contact Admin) & customized Premium message!\n"
+        f"{Emojis.CHECK} Applied the **Premium Start** layout (Search + Save Stories | Language + Help | Admin Panel (admins only) | Contact Admin, mixed blue / green / red) & customized Premium message!\n"
         "Use `/cmk` -> **💎 Premium Start** -> **🧪 Preview /start** to view it right now."
     )
 
@@ -761,7 +814,8 @@ def _build_start_keyboard_payload(buttons: list, mode: str = "normal", viewer_ui
             entry: dict[str, Any] = {
                 "text": str(sb["text"]),
             }
-            entry["style"] = style_val
+            if style_val in ("primary", "success", "danger"):
+                entry["style"] = style_val
             if sb.get("custom_emoji_id"):
                 entry["icon_custom_emoji_id"] = str(sb["custom_emoji_id"])
             if sb.get("url"):
@@ -788,10 +842,11 @@ def _build_start_keyboard_fallback(buttons: list, mode: str = "normal", viewer_u
             sb = _sanitize_btn_item(b)
             if not sb or not _start_btn_visible(sb, viewer_uid):
                 continue
+            _fb_style = sb.get("color") if sb.get("color") in ("primary", "success", "danger") else None
             if sb.get("url"):
-                kb_row.append(InlineKeyboardButton(str(sb["text"]), url=str(sb["url"])))
+                kb_row.append(premium_emoji.btn(str(sb["text"]), url=str(sb["url"]), style=_fb_style))
             elif sb.get("command"):
-                kb_row.append(InlineKeyboardButton(str(sb["text"]), callback_data=f"start_cmd:{mode}:{r_idx}:{c_idx}"))
+                kb_row.append(premium_emoji.btn(str(sb["text"]), callback_data=f"start_cmd:{mode}:{r_idx}:{c_idx}", style=_fb_style))
         if kb_row:
             kb_rows.append(kb_row)
     return InlineKeyboardMarkup(kb_rows) if kb_rows else None
@@ -1036,10 +1091,12 @@ def _get_user_artist(uid: int) -> Optional[str]:
 
 def _set_user_artist(uid: int, artist: str) -> None:
     db_set_setting(_meta_key(uid, "artist"), artist.strip())
+    _set_show_meta_toggle_db(uid, "artist", True)       # a freshly set artist is applied until the user taps Artist off
 
 
 def _remove_user_artist(uid: int) -> None:
     db_set_setting(_meta_key(uid, "artist"), "")
+    _set_show_meta_toggle_db(uid, "artist", False)
 
 
 def _get_user_thumb(uid: int) -> Optional[str]:
@@ -1049,10 +1106,12 @@ def _get_user_thumb(uid: int) -> Optional[str]:
 
 def _set_user_thumb(uid: int, file_id: str) -> None:
     db_set_setting(_meta_key(uid, "thumb"), file_id.strip())
+    _set_show_meta_toggle_db(uid, "cover", True)        # a freshly set cover is applied until the user taps Cover off
 
 
 def _remove_user_thumb(uid: int) -> None:
     db_set_setting(_meta_key(uid, "thumb"), "")
+    _set_show_meta_toggle_db(uid, "cover", False)
 
 
 def _get_user_caption(uid: int) -> Optional[str]:
@@ -1067,66 +1126,62 @@ def _remove_user_caption(uid: int) -> None:
     db_set_setting(_meta_key(uid, "caption"), "")
 
 
-def _resolve_user_thumb_path(uid: int, fallback_path: Optional[str]) -> Optional[str]:
-    custom_fid = _get_user_thumb(uid)
-    if not custom_fid:
-        return fallback_path
-    out_file = config.TEMP_DIR / f"custom_meta_thumb_{int(uid)}.jpg"
-    try:
-        if out_file.exists():
-            return str(out_file)
-    except Exception:
-        pass
-    try:
-        import requests
-        info_res = requests.get(
-            f"https://api.telegram.org/bot{config.BOT_TOKEN}/getFile",
-            params={"file_id": custom_fid},
-            timeout=15,
-        )
-        info_data = info_res.json() if info_res.content else {}
-        file_path = ((info_data.get("result") or {}).get("file_path") or "").strip()
-        if file_path:
-            dl_res = requests.get(
-                f"https://api.telegram.org/file/bot{config.BOT_TOKEN}/{file_path}",
-                timeout=20,
-            )
-            if dl_res.status_code == 200 and dl_res.content:
-                config.TEMP_DIR.mkdir(parents=True, exist_ok=True)
-                out_file.write_bytes(dl_res.content)
-                return str(out_file)
-    except Exception as e:
-        log.warning(f"Failed downloading custom user thumb for {uid}: {e}")
-    return fallback_path
+def _text_keep_custom_emoji(msg: Message) -> str:
+    """msg.text with every Telegram Premium (custom) emoji written as <emoji id="..">x</emoji>.
+    msg.text alone drops them, so an owner/admin's premium emoji used to turn into plain emoji."""
+    text = msg.text or msg.caption or ""
+    entities = msg.entities or msg.caption_entities or []
+    custom = []
+    for e in entities:
+        etype = getattr(getattr(e, "type", None), "name", str(getattr(e, "type", ""))).upper()
+        if etype.endswith("CUSTOM_EMOJI") and getattr(e, "custom_emoji_id", None):
+            custom.append(e)
+    if not custom:
+        return text
+    raw = text.encode("utf-16-le")            # Telegram offsets / lengths are UTF-16 code units
+    out, pos = [], 0
+    for e in sorted(custom, key=lambda x: x.offset):
+        start, end = e.offset * 2, (e.offset + e.length) * 2
+        if start < pos:
+            continue
+        out.append(raw[pos:start].decode("utf-16-le"))
+        out.append(f'<emoji id="{int(e.custom_emoji_id)}">{raw[start:end].decode("utf-16-le")}</emoji>')
+        pos = end
+    out.append(raw[pos:].decode("utf-16-le"))
+    return "".join(out)
 
+
+def _command_args_keep_emoji(msg: Message) -> str:
+    """Text after the /command, premium emoji preserved ('' when there is none)."""
+    full = _text_keep_custom_emoji(msg)
+    parts = full.split(maxsplit=1)
+    return parts[1].strip() if len(parts) > 1 else ""
 
 
 @app.on_message(filters.command("setstartnormal") & filters.private)
 @admin_only
 async def cmd_setstartnormal(_, msg: Message):
-    parts = (msg.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
+    custom_text = _command_args_keep_emoji(msg)
+    if not custom_text:
         return await msg.reply_text(
             "**Usage:** `/setstartnormal <text>`\n"
             "**Placeholders:** `{mention}`, `{name}`, `{first_name}`, `{last_name}`, `{username}`, `{id}`, `{lang}`, `{plan}`, `{expiry}`, `{days}`"
         )
-    custom_text = parts[1].strip()
     db_set_setting("start_text_normal", custom_text)
-    await msg.reply_text(f"{Emojis.CHECK} Normal `/start` text updated!")
+    await msg.reply_text(f"{Emojis.CHECK} Normal `/start` text updated! (your Premium emoji are kept exactly as you set them)")
 
 
 @app.on_message(filters.command("setstartpremium") & filters.private)
 @admin_only
 async def cmd_setstartpremium(_, msg: Message):
-    parts = (msg.text or "").split(maxsplit=1)
-    if len(parts) < 2 or not parts[1].strip():
+    custom_text = _command_args_keep_emoji(msg)
+    if not custom_text:
         return await msg.reply_text(
             "**Usage:** `/setstartpremium <text>`\n"
             "**Placeholders:** `{mention}`, `{name}`, `{first_name}`, `{last_name}`, `{username}`, `{id}`, `{lang}`, `{plan}`, `{expiry}`, `{days}`"
         )
-    custom_text = parts[1].strip()
     db_set_setting("start_text_premium", custom_text)
-    await msg.reply_text(f"{Emojis.CHECK} Premium `/start` text updated!")
+    await msg.reply_text(f"{Emojis.CHECK} Premium `/start` text updated! (your Premium emoji are kept exactly as you set them)")
 
 
 @app.on_message(filters.command("setphotonormal") & filters.private)
@@ -1188,50 +1243,51 @@ def _parse_button_args(raw_args: str, default_mode: str = "normal"):
 
 def _get_start_btn_wizard_markup(mode: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔗 Set URL", callback_data=f"cmk_type:{mode}:url")],
-        [InlineKeyboardButton("⚡ Set Command", callback_data=f"cmk_type:{mode}:command")],
-        [InlineKeyboardButton("❌ Cancel", callback_data="cmk_home:cancel")],
+        [premium_emoji.btn("🔗 Set URL", callback_data=f"cmk_type:{mode}:url", style="primary")],
+        [premium_emoji.btn("⚡ Set Command", callback_data=f"cmk_type:{mode}:command", style="success")],
+        [premium_emoji.btn("❌ Cancel", callback_data="cmk_home:cancel", style="danger")],
     ])
 
 
 def _get_start_btn_mode_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👤 Normal Start", callback_data="cmk_mode:normal")],
-        [InlineKeyboardButton("💎 Premium Start", callback_data="cmk_mode:premium")],
-        [InlineKeyboardButton("❌ Cancel", callback_data="cmk_home:cancel")],
+        [premium_emoji.btn("👤 Normal Start", callback_data="cmk_mode:normal", style="primary")],
+        [premium_emoji.btn("💎 Premium Start", callback_data="cmk_mode:premium", style="success")],
+        [premium_emoji.btn("❌ Cancel", callback_data="cmk_home:cancel", style="danger")],
     ])
 
 
 def _get_cmk_menu_markup(mode: str) -> InlineKeyboardMarkup:
+    B = premium_emoji.btn
     rows_2d = _load_start_button_rows(mode)
     kb: list[list[InlineKeyboardButton]] = []
     if not rows_2d:
-        kb.append([InlineKeyboardButton("➕ Add First Button", callback_data=f"cmk_add_pos:{mode}:down")])
+        kb.append([B("➕ Add First Button", callback_data=f"cmk_add_pos:{mode}:down", style="success")])
     else:
-        kb.append([InlineKeyboardButton("⬆️ Top (New Row Above)", callback_data=f"cmk_add_pos:{mode}:top")])
+        kb.append([B("⬆️ Top (New Row Above)", callback_data=f"cmk_add_pos:{mode}:top", style="primary")])
         for r_idx, row in enumerate(rows_2d):
             btns_in_row: list[InlineKeyboardButton] = []
             for c_idx, b in enumerate(row):
                 b_txt = str(b.get("text") or "Btn")[:18]
-                btns_in_row.append(
-                    InlineKeyboardButton(b_txt, callback_data=f"cmk_inspect:{mode}:{r_idx}:{c_idx}")
-                )
+                # the button shows the colour it really has on /start
+                own = b.get("color") if b.get("color") in ("primary", "success", "danger") else "primary"
+                btns_in_row.append(B(b_txt, callback_data=f"cmk_inspect:{mode}:{r_idx}:{c_idx}", style=own))
             kb.append(btns_in_row)
             kb.append([
-                InlineKeyboardButton(f"⬅️ Left (Row {r_idx + 1})", callback_data=f"cmk_add_pos:{mode}:left_row:{r_idx}"),
-                InlineKeyboardButton(f"➡️ Right (Row {r_idx + 1})", callback_data=f"cmk_add_pos:{mode}:right_row:{r_idx}"),
+                B(f"⬅️ Left (Row {r_idx + 1})", callback_data=f"cmk_add_pos:{mode}:left_row:{r_idx}", style="success"),
+                B(f"➡️ Right (Row {r_idx + 1})", callback_data=f"cmk_add_pos:{mode}:right_row:{r_idx}", style="primary"),
             ])
             kb.append([
-                InlineKeyboardButton(f"⬇️ Below Row {r_idx + 1}", callback_data=f"cmk_add_pos:{mode}:below:{r_idx}")
+                B(f"⬇️ Below Row {r_idx + 1}", callback_data=f"cmk_add_pos:{mode}:below:{r_idx}", style="success")
             ])
     kb.append([
-        InlineKeyboardButton("🧪 Preview /start", callback_data=f"cmk_preview:{mode}"),
-        InlineKeyboardButton("🗑 Clear All", callback_data=f"cmk_clear:{mode}"),
+        B("🧪 Preview /start", callback_data=f"cmk_preview:{mode}", style="success"),
+        B("🗑 Clear All", callback_data=f"cmk_clear:{mode}", style="danger"),
     ])
     kb.append([
-        InlineKeyboardButton("🔙 Mode", callback_data="cmk_home:open"),
+        B("🔙 Mode", callback_data="cmk_home:open", style="primary"),
     ])
-    kb.append([InlineKeyboardButton("✅ Save & Done", callback_data="cmk_home:cancel")])
+    kb.append([B("✅ Save & Done", callback_data="cmk_home:cancel", style="success")])
     return InlineKeyboardMarkup(kb)
 
 
@@ -1263,16 +1319,17 @@ def _get_cmk_position_markup(mode: str) -> InlineKeyboardMarkup:
 
 
 def _get_cmk_color_markup(mode: str) -> InlineKeyboardMarkup:
+    B = premium_emoji.btn
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🔵 Blue", callback_data=f"cmk_color:{mode}:primary"),
-            InlineKeyboardButton("🟢 Green", callback_data=f"cmk_color:{mode}:success"),
+            B("🔵 Blue", callback_data=f"cmk_color:{mode}:primary", style="primary"),
+            B("🟢 Green", callback_data=f"cmk_color:{mode}:success", style="success"),
         ],
         [
-            InlineKeyboardButton("🔴 Red", callback_data=f"cmk_color:{mode}:danger"),
-            InlineKeyboardButton("⚪ Default", callback_data=f"cmk_color:{mode}:default"),
+            B("🔴 Red", callback_data=f"cmk_color:{mode}:danger", style="danger"),
+            B("⚪ Default", callback_data=f"cmk_color:{mode}:default", style="primary"),
         ],
-        [InlineKeyboardButton("❌ Cancel", callback_data="cmk_home:cancel")],
+        [B("❌ Cancel", callback_data="cmk_home:cancel", style="danger")],
     ])
 
 
@@ -2450,6 +2507,14 @@ async def cmd_start(_, msg: Message):
                 "`/admin` — Open Admin Dashboard\n"
             )
 
+    # Default (not owner-written) text: configured placeholder emoji -> Premium emoji.
+    # A text the owner/admin wrote is sent exactly as they wrote it (their own Premium emoji).
+    if (not custom_tpl) or custom_tpl == DEFAULT_PREMIUM_START_TEXT:
+        try:
+            text = premium_emoji.html_with_premium(text)
+        except Exception:
+            pass
+
     await send_custom_start_reply(msg, text, mode=mode, viewer_uid=uid)
 
 
@@ -3049,7 +3114,8 @@ def _is_story_saved_db(uid: int, slug: str) -> bool:
 
 
 def _build_show_card_colored_rows(slug: str, mode: str, uid: int = 0, state: Optional[dict] = None) -> list:
-    slug = _cb_slug(slug)          # callback_data max 64 bytes (long slug -> short token)
+    saved_now = _is_story_saved_db(uid, slug)      # check with the real slug ...
+    slug = _cb_slug(slug)          # ... callback_data max 64 bytes (long slug -> short token)
     flags = _get_show_meta_flags(uid, state)
     is_audio = (mode != "video")
     is_video = (mode == "video")
@@ -3066,7 +3132,6 @@ def _build_show_card_colored_rows(slug: str, mode: str, uid: int = 0, state: Opt
     art_text = "✅ Artist" if flags["artist_on"] else "🎤 Artist"
     art_style = "success" if flags["artist_on"] else "primary"
 
-    saved_now = _is_story_saved_db(uid, slug)
     save_text = "✅ Save Story" if saved_now else "💾 Save Story"
     save_style = "success" if saved_now else "primary"
 
@@ -3150,29 +3215,104 @@ def _send_or_edit_download_progress_sync(
     return None
 
 
-def format_show_card_html(kuku: KuKuFM, mode: str, uid: int = 0, state: Optional[dict] = None) -> str:
-    total = kuku.get_total_episodes()
-    title_esc = str(kuku.get_title()).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    author_val = kuku.get_author() or kuku.get_title()
-    author_esc = str(author_val).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    lang_str = kuku.get_language()
-    lang_line = f"{Emojis.HTML_SPARKLES} Language: <b>{lang_str}</b>\n" if lang_str else ""
+def _html_esc(value: Any) -> str:
+    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _show_card_table_rows(kuku: KuKuFM, mode: str) -> list:
+    """(label, value) pairs of the story card. Author = the name that used to be on line 2."""
+    author = (kuku.get_author() or "").strip() or "Unknown"
+    rows = [("👤 Author", author)]
+    lang_str = (kuku.get_language() or "").strip()
+    if lang_str:
+        rows.append(("🗣 Language", lang_str))
     genres_str = kuku.get_genres() if hasattr(kuku, "get_genres") else ""
-    genres_esc = str(genres_str or "General").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    genres_line = f"🎭 Genres: <b>{genres_esc}</b>\n"
-    flags = _get_show_meta_flags(uid, state)
-    cov_txt = "Custom" if (flags["cover_on"] and _get_user_thumb(uid)) else "Default"
-    art_val = _get_user_artist(uid) if (flags["artist_on"] and _get_user_artist(uid)) else "Default"
-    art_esc = str(art_val).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-    return (
-        f"{Emojis.HTML_BOOK} <b>{title_esc}</b>\n"
-        f"{Emojis.HTML_USER} <b>{author_esc}</b>\n"
-        f"{lang_line}"
-        f"{genres_line}"
-        f"{Emojis.HTML_FILM} Total episodes: <b>{total}</b>\n"
-        f"{Emojis.HTML_SPARKLES} Selected mode: <b>{mode.upper()}</b>\n\n"
-        f"Tap <b>All Episodes</b>, <b>Select Episodes</b>, or reply with range: <code>1-10</code>, <code>5</code>, <code>1,3,7</code>, or <code>all</code>"
+    rows.append(("🎭 Genres", str(genres_str or "General")))
+    rows.append(("🎬 Episodes", str(kuku.get_total_episodes())))
+    rows.append(("✨ Mode", mode.upper()))
+    return rows
+
+
+def format_show_card_html(kuku: KuKuFM, mode: str, uid: int = 0, state: Optional[dict] = None) -> str:
+    """Story card: title line + box-style table (Author / Language / Genres / Episodes / Mode) + hint.
+    Always fits a photo caption (1024 chars): the table is made more compact step by step if needed."""
+    title_line = f"{Emojis.HTML_BOOK} <b>{_html_esc(kuku.get_title())}</b>\n"
+    hint = (
+        "\nTap <b>All Episodes</b>, <b>Select Episodes</b>, or reply with range: "
+        "<code>1-10</code>, <code>5</code>, <code>1,3,7</code>, or <code>all</code>"
     )
+    rows = _show_card_table_rows(kuku, mode)
+    html_text = ""
+    for opts in (
+        {"max_value_width": 18, "max_lines": 3, "row_separators": True},
+        {"max_value_width": 18, "max_lines": 2, "row_separators": False},
+        {"max_value_width": 16, "max_lines": 1, "row_separators": False},
+    ):
+        html_text = title_line + html_pre_table(rows, **opts) + hint
+        if visible_length(html_text) <= 980:
+            break
+    if visible_length(html_text) > 1020:                     # absurdly long title: shorten it
+        short_title = str(kuku.get_title())[:90].rstrip() + "…"
+        title_line = f"{Emojis.HTML_BOOK} <b>{_html_esc(short_title)}</b>\n"
+        html_text = title_line + html_pre_table(rows, max_value_width=16, max_lines=1, row_separators=False) + hint
+    return html_text
+
+
+async def _load_kuku_full(slug: str, lang: str) -> KuKuFM:
+    """KuKuFM(...) + forced load of the author / cover / genres when the first API call left holes."""
+    kuku = await asyncio.to_thread(KuKuFM, slug, kuku_session, None, lang)
+    try:
+        await asyncio.to_thread(kuku.ensure_metadata)
+    except Exception as e:  # never block a card because of optional metadata
+        log.debug(f"ensure_metadata skipped for {slug}: {e}")
+    return kuku
+
+
+def _edit_card_sync(chat_id: int, message_id: int, is_photo: bool, html_text: Optional[str], rows: list) -> bool:
+    """Edit a story card IN PLACE through the Bot API (coloured buttons).
+    html_text=None -> only the buttons change (Cover / Artist / Save toggles)."""
+    import requests
+    base = f"https://api.telegram.org/bot{config.BOT_TOKEN}/"
+    if html_text is None:
+        method, payload = "editMessageReplyMarkup", {}
+    elif is_photo:
+        method, payload = "editMessageCaption", {"caption": _bot_api_html(html_text), "parse_mode": "HTML"}
+    else:
+        method, payload = "editMessageText", {"text": _bot_api_html(html_text), "parse_mode": "HTML"}
+    payload.update({"chat_id": int(chat_id), "message_id": int(message_id)})
+    plain_rows = [[{k: v for k, v in b.items() if k != "style"} for b in row] for row in rows]
+    for attempt_rows in (rows, plain_rows):
+        payload["reply_markup"] = {"inline_keyboard": attempt_rows}
+        try:
+            res = requests.post(base + method, json=payload, timeout=10)
+            data = res.json() if res.content else {}
+            if data.get("ok") or "not modified" in str(data.get("description", "")).lower():
+                return True
+            log.warning(f"{method} failed: {data.get('description')}")
+        except Exception as e:
+            log.warning(f"{method} error: {e}")
+    return False
+
+
+async def _edit_card_inplace(query: CallbackQuery, slug: str, mode: str, uid: int, st: dict, with_text: bool) -> None:
+    """Refresh the card the user just tapped on - same message, no delete / resend."""
+    kuku: KuKuFM = st["kuku"]
+    rows = _build_show_card_colored_rows(slug, mode, uid=uid, state=st)
+    info_html = format_show_card_html(kuku, mode, uid=uid, state=st) if with_text else None
+    is_photo = bool(getattr(query.message, "photo", None))
+    ok = await asyncio.to_thread(_edit_card_sync, query.message.chat.id, query.message.id, is_photo, info_html, rows)
+    if ok:
+        return
+    try:                                         # fallback through the Pyrogram client
+        markup = get_mode_keyboard(slug, mode, uid=uid, state=st)
+        if info_html is None:
+            await query.message.edit_reply_markup(markup)
+        elif is_photo:
+            await query.message.edit_caption(info_html, reply_markup=markup)
+        else:
+            await query.message.edit_text(info_html, reply_markup=markup)
+    except Exception as e:
+        log.warning(f"Card edit fallback failed: {e}")
 
 
 @app.on_callback_query(filters.regex(r"^toggle_mode:([a-zA-Z0-9_\-]+):(audio|video)$"))
@@ -3181,83 +3321,48 @@ async def cb_toggle_mode(_, query: CallbackQuery):
     if not match:
         return await query.answer()
 
+    uid = query.from_user.id
     slug = _unslug(match.group(1))
     mode = match.group(2)
-    user_lang = get_user_lang(query.from_user.id)
 
-    state = USER_STATE.get(query.from_user.id)
+    state = USER_STATE.get(uid)
     if not state or "kuku" not in state or state["kuku"].slug != slug:
         try:
-            kuku = await asyncio.to_thread(KuKuFM, slug, kuku_session, None, user_lang)
+            kuku = await _load_kuku_full(slug, get_user_lang(uid))
             state = {"kuku": kuku, "mode": mode}
-            USER_STATE[query.from_user.id] = state
+            USER_STATE[uid] = state
         except Exception as e:
             return await query.answer(f"Failed to load show: {str(e) or type(e).__name__}", show_alert=True)
     else:
         state["mode"] = mode
-        if "meta_cover_on" not in state:
-            state["meta_cover_on"] = bool(_get_user_thumb(query.from_user.id))
-        if "meta_artist_on" not in state:
-            state["meta_artist_on"] = bool(_get_user_artist(query.from_user.id))
-        if "meta_caption_on" not in state:
-            state["meta_caption_on"] = bool(_get_user_caption(query.from_user.id))
 
     await query.answer(f"Switched to {mode.upper()} mode!")
-    kuku: KuKuFM = state["kuku"]
-    info_html = format_show_card_html(kuku, mode, uid=query.from_user.id, state=state)
-    markup = get_mode_keyboard(slug, mode, uid=query.from_user.id, state=state)
-
-    try:
-        import requests
-        btn_list = _build_show_card_colored_rows(slug, mode, uid=query.from_user.id, state=state)
-
-        if query.message.photo:
-            requests.post(
-                f"https://api.telegram.org/bot{config.BOT_TOKEN}/editMessageCaption",
-                json={
-                    "chat_id": query.message.chat.id,
-                    "message_id": query.message.id,
-                    "caption": info_html,
-                    "parse_mode": "HTML",
-                    "reply_markup": {"inline_keyboard": btn_list},
-                },
-                timeout=8,
-            )
-        else:
-            requests.post(
-                f"https://api.telegram.org/bot{config.BOT_TOKEN}/editMessageText",
-                json={
-                    "chat_id": query.message.chat.id,
-                    "message_id": query.message.id,
-                    "text": info_html,
-                    "parse_mode": "HTML",
-                    "reply_markup": {"inline_keyboard": btn_list},
-                },
-                timeout=5,
-            )
-    except Exception as e:
-        log.warning(f"Failed to edit message in cb_toggle_mode: {e}")
+    await _edit_card_inplace(query, slug, mode, uid, state, with_text=True)
 
 
 @app.on_callback_query(filters.regex(r"^show_tmeta:(cover|artist|caption):([a-zA-Z0-9_\-]+)$"))
 async def cb_show_toggle_meta(client: Client, query: CallbackQuery):
+    """Cover / Artist button: ONE tap = ON (green + ✅), next tap = OFF (blue) - on the SAME message."""
     uid = query.from_user.id
     m = query.matches[0]
     field = m.group(1)
     slug = _unslug(m.group(2))
+    if field == "caption":
+        return await query.answer("Caption is managed in /metadata.", show_alert=False)
+
     st = USER_STATE.get(uid)
     if not isinstance(st, dict):
         st = {}
     if "kuku" not in st or st["kuku"].slug != slug:
         try:
-            kuku = await asyncio.to_thread(KuKuFM, slug, kuku_session, None, get_user_lang(uid))
-            st["kuku"] = kuku
+            st["kuku"] = await _load_kuku_full(slug, get_user_lang(uid))
             st.setdefault("mode", "audio")
             USER_STATE[uid] = st
         except Exception as e:
             return await query.answer(f"Show load failed: {e}", show_alert=True)
 
-    cur_on = _get_show_meta_toggle_db(uid, field, False)
+    flags = _get_show_meta_flags(uid, st)                  # what the button currently shows
+    cur_on = flags["cover_on"] if field == "cover" else flags["artist_on"]
     if not cur_on:
         has_meta = bool(_get_user_thumb(uid)) if field == "cover" else bool(_get_user_artist(uid))
         if not has_meta:
@@ -3279,74 +3384,8 @@ async def cb_show_toggle_meta(client: Client, query: CallbackQuery):
     st[f"meta_{field}_on"] = new_val
     USER_STATE[uid] = st
 
-    state_label = "ON" if new_val else "OFF"
-    await query.answer(f"{field.title()}: {state_label}", show_alert=False)
-
-    kuku = st["kuku"]
-    mode = st.get("mode", "audio")
-    info_html = format_show_card_html(kuku, mode, uid=uid, state=st)
-    colored_rows = _build_show_card_colored_rows(slug, mode, uid=uid, state=st)
-
-    # When toggling Cover ON/OFF on a photo card, refresh photo if custom thumb exists; otherwise edit caption/text
-    if field == "cover" and query.message.photo:
-        new_cov = _resolve_active_cover_url(uid, kuku, state=st)
-        if new_cov:
-            try:
-                import requests, json
-                def _reupload_cov():
-                    r_img = requests.get(new_cov, timeout=12)
-                    if r_img.status_code == 200 and len(r_img.content) > 500:
-                        tg_res = requests.post(
-                            f"https://api.telegram.org/bot{config.BOT_TOKEN}/sendPhoto",
-                            data={
-                                "chat_id": query.message.chat.id,
-                                "caption": info_html,
-                                "parse_mode": "HTML",
-                                "reply_markup": json.dumps({"inline_keyboard": colored_rows}),
-                            },
-                            files={"photo": ("cover.jpg", r_img.content, "image/jpeg")},
-                            timeout=15,
-                        )
-                        if tg_res.status_code == 200 and tg_res.json().get("ok"):
-                            return True
-                    return False
-                if await asyncio.to_thread(_reupload_cov):
-                    try:
-                        await query.message.delete()
-                    except Exception:
-                        pass
-                    return
-            except Exception:
-                pass
-
-    try:
-        import requests
-        if query.message.photo:
-            requests.post(
-                f"https://api.telegram.org/bot{config.BOT_TOKEN}/editMessageCaption",
-                json={
-                    "chat_id": query.message.chat.id,
-                    "message_id": query.message.id,
-                    "caption": info_html,
-                    "parse_mode": "HTML",
-                    "reply_markup": {"inline_keyboard": colored_rows},
-                },
-                timeout=8,
-            )
-        else:
-            requests.post(
-                f"https://api.telegram.org/bot{config.BOT_TOKEN}/editMessageText",
-                json={
-                    "chat_id": query.message.chat.id,
-                    "message_id": query.message.id,
-                    "text": info_html,
-                    "parse_mode": "HTML",
-                    "reply_markup": {"inline_keyboard": colored_rows},
-                },
-                timeout=8,
-            )
-    except Exception:
-        pass
+    await query.answer(f"{field.title()}: {'ON ✅' if new_val else 'OFF'}", show_alert=False)
+    await _edit_card_inplace(query, slug, st.get("mode", "audio"), uid, st, with_text=False)
 
 
 @app.on_callback_query(filters.regex(r"^show_act:(all|select|save|cancel):([a-zA-Z0-9_\-]+)$"))
@@ -3379,7 +3418,7 @@ async def cb_show_action(client: Client, query: CallbackQuery):
     st = USER_STATE.get(uid) or {}
     if "kuku" not in st or st["kuku"].slug != slug:
         try:
-            kuku = await asyncio.to_thread(KuKuFM, slug, kuku_session, None, get_user_lang(uid))
+            kuku = await _load_kuku_full(slug, get_user_lang(uid))
             st = {"kuku": kuku, "mode": "audio"}
             USER_STATE[uid] = st
         except Exception as e:
@@ -3389,44 +3428,23 @@ async def cb_show_action(client: Client, query: CallbackQuery):
     total = kuku.get_total_episodes()
 
     if act == "save":
-        save_user_story(
-            user_id=uid,
-            slug=kuku.slug,
-            title=kuku.get_title() or kuku.slug,
-            author=kuku.get_author() or "",
-            language=kuku.get_language() or "",
-            total_episodes=total,
-            cover_url=kuku.get_cover_url() or "",
-            mode=st.get("mode", "audio"),
-        )
-        await query.answer("💾 Story saved!", show_alert=False)
-        try:
-            refreshed_rows = _build_show_card_colored_rows(slug, st.get("mode", "audio"), uid=uid, state=st)
-            import requests, json
-            if getattr(query.message, "photo", None):
-                requests.post(
-                    f"https://api.telegram.org/bot{config.BOT_TOKEN}/editMessageReplyMarkup",
-                    json={
-                        "chat_id": query.message.chat.id,
-                        "message_id": query.message.id,
-                        "reply_markup": {"inline_keyboard": refreshed_rows},
-                    },
-                    timeout=8,
-                )
-            else:
-                await safe_edit(
-                    query.message,
-                    format_show_card_html(kuku, st.get("mode", "audio"), uid=uid, state=st),
-                    markup=get_mode_keyboard(kuku.slug, st.get("mode", "audio"), uid=uid, state=st),
-                )
-        except Exception:
-            pass
-        return await query.message.reply_text(
-            f"💾 **Story Saved!**\n\n"
-            f"📚 **{kuku.get_title() or kuku.slug}**\n"
-            f"🎬 Episodes: **{total}**\n"
-            f"Use `/saved_stories` to view all your saved stories."
-        )
+        # Save Story is a toggle too: tap = saved (✅ green), tap again = removed (blue) - same message.
+        if _is_story_saved_db(uid, kuku.slug):
+            remove_user_saved_story(uid, kuku.slug)
+            await query.answer("🗑 Removed from saved stories", show_alert=False)
+        else:
+            save_user_story(
+                user_id=uid,
+                slug=kuku.slug,
+                title=kuku.get_title() or kuku.slug,
+                author=kuku.get_author() or "",
+                language=kuku.get_language() or "",
+                total_episodes=total,
+                cover_url=kuku.get_cover_url() or "",
+                mode=st.get("mode", "audio"),
+            )
+            await query.answer("💾 Story saved!", show_alert=False)
+        return await _edit_card_inplace(query, kuku.slug, st.get("mode", "audio"), uid, st, with_text=False)
 
     if act == "select":
         st["awaiting_ep_range"] = True
@@ -3570,16 +3588,47 @@ async def send_show_card(client: Client, chat_id: int, kuku: KuKuFM, mode: str, 
         except Exception as e:
             log.warning(f"HTTP upload of cover failed: {e}")
 
+    # No cover (or Telegram refused it): the SAME card as text - coloured buttons through the Bot API
+    # (a Pyrogram edit/send would drop the colours on builds without button styles).
+    def _text_card_sync() -> bool:
+        import requests
+        plain_rows = [[{k: v for k, v in b.items() if k != "style"} for b in row] for row in colored_rows]
+        base = f"https://api.telegram.org/bot{config.BOT_TOKEN}/"
+        for rows_try in (colored_rows, plain_rows):
+            if status_msg:
+                method = "editMessageText"
+                payload = {"chat_id": chat_id, "message_id": status_msg.id}
+            else:
+                method = "sendMessage"
+                payload = {"chat_id": chat_id}
+                if reply_to_msg_id:
+                    payload["reply_to_message_id"] = reply_to_msg_id
+            payload.update({
+                "text": _bot_api_html(info_html),
+                "parse_mode": "HTML",
+                "reply_markup": {"inline_keyboard": rows_try},
+            })
+            try:
+                res = requests.post(base + method, json=payload, timeout=10)
+                data = res.json() if res.content else {}
+                if data.get("ok"):
+                    return True
+                log.warning(f"Text card {method} failed: {data.get('description')}")
+            except Exception as e_txt:
+                log.warning(f"Text card {method} error: {e_txt}")
+        return False
+
+    if await asyncio.to_thread(_text_card_sync):
+        return
     if status_msg:
         return await safe_edit(status_msg, info_html, markup=markup)
-    else:
-        return await client.send_message(
-            chat_id=chat_id,
-            text=info_html,
-            reply_markup=markup,
-            reply_to_message_id=reply_to_msg_id,
-            parse_mode=None,
-        )
+    return await client.send_message(
+        chat_id=chat_id,
+        text=info_html,
+        reply_markup=markup,
+        reply_to_message_id=reply_to_msg_id,
+        parse_mode=None,
+    )
 
 
 @app.on_message(filters.command(["search", "s"]) & filters.private)
@@ -4098,7 +4147,7 @@ async def cb_select_show(client: Client, query: CallbackQuery):
     status = await client.send_message(query.message.chat.id, "🔎 Loading show info...")
 
     try:
-        kuku = await asyncio.to_thread(KuKuFM, slug, kuku_session, None, user_lang)
+        kuku = await _load_kuku_full(slug, user_lang)
     except Exception as e:
         log.exception("show load failed")
         return await safe_edit(status, f"{Emojis.CROSS} Failed to load show:\n`{str(e) or type(e).__name__}`")
@@ -4880,28 +4929,29 @@ async def cmd_broadcast(_, msg: Message):
 
 
 def get_admin_panel_markup(is_owner_user: bool) -> InlineKeyboardMarkup:
+    B = premium_emoji.btn            # B(text, callback_data=..., style="success"|"danger"|"primary")
     buttons = [
         [
-            InlineKeyboardButton("➕ Add Sub", callback_data="admin_prompt:addsub"),
-            InlineKeyboardButton("➖ Remove Sub", callback_data="admin_prompt:removesub"),
+            B("➕ Add Sub", callback_data="admin_prompt:addsub", style="success"),
+            B("➖ Remove Sub", callback_data="admin_prompt:removesub", style="danger"),
         ],
         [
-            InlineKeyboardButton("📜 Active Subs", callback_data="admin_view:subs"),
-            InlineKeyboardButton("🔍 Check Sub", callback_data="admin_prompt:subinfo"),
+            B("📜 Active Subs", callback_data="admin_view:subs", style="primary"),
+            B("🔍 Check Sub", callback_data="admin_prompt:subinfo", style="primary"),
         ],
     ]
     if is_owner_user:
         buttons.append([
-            InlineKeyboardButton("👑 Add Admin", callback_data="admin_prompt:addadmin"),
-            InlineKeyboardButton("❌ Remove Admin", callback_data="admin_prompt:removeadmin"),
+            B("👑 Add Admin", callback_data="admin_prompt:addadmin", style="success"),
+            B("❌ Remove Admin", callback_data="admin_prompt:removeadmin", style="danger"),
         ])
         buttons.append([
-            InlineKeyboardButton("👥 Admins List", callback_data="admin_view:admins"),
-            InlineKeyboardButton("📊 System Stats", callback_data="admin_view:stats"),
+            B("👥 Admins List", callback_data="admin_view:admins", style="primary"),
+            B("📊 System Stats", callback_data="admin_view:stats", style="primary"),
         ])
     buttons.append([
-        InlineKeyboardButton("🔄 Refresh", callback_data="admin_view:panel"),
-        InlineKeyboardButton("❌ Close", callback_data="admin_close"),
+        B("🔄 Refresh", callback_data="admin_view:panel", style="success"),
+        B("❌ Close", callback_data="admin_close", style="danger"),
     ])
     return InlineKeyboardMarkup(buttons)
 
@@ -5548,10 +5598,10 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
             except Exception as ate:
                 log.warning(f"Failed downloading audio thumbnail: {ate}")
         default_audio_thumb = str(audio_thumb_path) if audio_thumb_path.exists() else None
-        use_audio_thumb = (
-            await asyncio.to_thread(_resolve_user_thumb_path, uid, default_audio_thumb)
-            if cur_dl_flags["cover_on"]
-            else default_audio_thumb
+        # Cover button ON  -> the user's /set_thumb cover (audio AND video).
+        # Cover button OFF -> always the default story image.
+        use_audio_thumb = await asyncio.to_thread(
+            _episode_thumb_path, uid, default_audio_thumb, bool(cur_dl_flags["cover_on"])
         )
 
         custom_cap_tpl = _get_user_caption(uid) if cur_dl_flags["caption_on"] else None
@@ -5580,11 +5630,14 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
             _meta_parts.append("a=" + custom_artist)
         if cur_dl_flags["cover_on"] and _get_user_thumb(uid):
             _meta_parts.append("t=" + str(_get_user_thumb(uid)))
+        # video: v3 - earlier video uploads always carried the user's custom cover even with Cover OFF,
+        # so those cached file_ids must never be re-used.
+        _cache_ver = "v3" if mode == "video" else "v2"
         if _meta_parts:
             import hashlib as _hl
-            cache_mode = f"{mode}:v2:" + _hl.sha1("|".join(_meta_parts).encode("utf-8")).hexdigest()[:10]
+            cache_mode = f"{mode}:{_cache_ver}:" + _hl.sha1("|".join(_meta_parts).encode("utf-8")).hexdigest()[:10]
         else:
-            cache_mode = f"{mode}:v2"
+            cache_mode = f"{mode}:{_cache_ver}"
         cached_entry = None if force_fresh else get_cached_file(kuku.show_id, idx, cache_mode)
 
         if cached_entry and cached_entry.get("file_id"):
@@ -5748,7 +5801,9 @@ async def run_download_wizard(msg: Message, kuku: KuKuFM, indices: list, mode: s
                     pass
 
                 default_vid_thumb = str(thumb_small) if thumb_small.exists() else (str(thumb_path) if thumb_path.exists() else None)
-                use_thumb = await asyncio.to_thread(_resolve_user_thumb_path, uid, default_vid_thumb)
+                use_thumb = await asyncio.to_thread(
+                    _episode_thumb_path, uid, default_vid_thumb, bool(cur_dl_flags["cover_on"])
+                )
 
                 ep_label = ep_caption_label if re.match(r'^episode\s*\d+$', ep_caption_label, flags=re.IGNORECASE) else f"Ep {idx} - {ep_caption_label}"
                 uploaded_msg = await app.send_video(
@@ -5845,6 +5900,7 @@ async def main():
         apply_premium_6_preset(overwrite_text=False, force_buttons=False)
         apply_start_6_layout_once()
         migrate_start_buttons_two_per_row()
+        apply_start_layout_v3_once()
     except Exception as _e_prem:
         log.warning(f'Premium preset init skipped: {_e_prem}')
     config.ensure_dirs()
