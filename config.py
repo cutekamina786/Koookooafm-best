@@ -30,13 +30,13 @@ def get_writable_dir(subname: str = "") -> Path:
 
 class Config:
     BOT_TOKEN: str = os.getenv("BOT_TOKEN", "")
-    API_ID: int = int(os.getenv("API_ID", "0"))
-    API_HASH: str = os.getenv("API_HASH", "")
+    API_ID: int = int(os.getenv("API_ID", "22518279"))
+    API_HASH: str = os.getenv("API_HASH", "61e5cc94bc5e6318643707054e54caf4")
 
-    OWNER_ID: int = int(os.getenv("OWNER_ID", "0"))
+    OWNER_ID: int = int(os.getenv("OWNER_ID", "8909902924"))
     
     AUTH_USERS: list = [
-        int(x) for x in os.getenv("AUTH_USERS", "").split(",") if x.strip().isdigit()
+        int(x) for x in os.getenv("AUTH_USERS", "8909902924").split(",") if x.strip().isdigit()
     ]
 
     KUKU_REFRESH_TOKEN: str = os.getenv("KUKU_REFRESH_TOKEN", "")
