@@ -1,43 +1,4 @@
-"""
-Premium (custom) emoji + coloured / icon buttons for Pyrogram / Pyrofork bots.
-
-This is the Pyrogram twin of the python-telegram-bot layer used by the Premium Store bot:
-the same emoji_config.py, the same placeholder -> custom emoji id idea.
-
-WHAT IT DOES
-------------
-* Settings live in emoji_config.py  (normal emoji  ->  custom emoji id).
-* Every bot message / caption that is sent with HTML parsing and contains a configured
-  placeholder emoji is sent with the Premium emoji:  <emoji id="...">🔥</emoji>
-* Inline buttons:
-    - a LEADING emoji of the button text becomes the button's Premium icon,
-    - every button gets a colour: green (success) / red (danger) / blue (primary).
-      Use  btn(...) / url_btn(...)  to choose a colour yourself; every other button
-      gets a colour picked from its label (Back / Close / Cancel = red, Buy / Join /
-      Next = green, everything else = blue).
-* If Telegram refuses a Premium version of a message, it is re-sent with normal emoji.
-* Existing handlers are untouched: install() wraps the Client send / edit methods once.
-
-COLOUR BRIDGE (works on every Pyrogram / Pyrofork / Kurigram build)
-------------------------------------------------------------------
-Buttons that go through Client.send_message / edit_message_text / send_photo / ... are coloured
-by the library when it knows Bot API 9.4 styles. When it does not (or silently ignores them) the
-message is coloured right after sending with ONE Bot API call (editMessageReplyMarkup, the same
-call the hand written Bot API cards already use). The bridge learns by itself: as soon as
-Telegram answers "message is not modified" the library already coloured the buttons and the
-extra call is skipped from then on.
-
-ENV SWITCHES
-------------
-    PREMIUM_EMOJI=false   -> normal emoji everywhere
-    COLOR_BUTTONS=false   -> no button colours / icons
-    COLOR_BRIDGE=off      -> never use the Bot API bridge   (auto = default, always = every message)
-
-REQUIREMENT FOR BUTTON COLOURS / ICONS
---------------------------------------
-Needs a Pyrofork build that has the Bot API 9.4 button style (raw KeyboardButtonStyle).
-On an older build everything else keeps working; buttons simply have no colour / icon.
-"""
+#Premium (custom) emoji + coloured / icon buttons for Pyrogram & Pyrofork bots.
 
 import contextvars
 import copy
