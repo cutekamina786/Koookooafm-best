@@ -1,23 +1,5 @@
-"""
-Reusable Telegram box-style table formatter.
-
-    from table_format import create_box_table, html_pre_table
-
-    rows = [("🗣 Language", "Tamil"), ("🎬 Episodes", "58")]
-    text = create_box_table(rows)                 # plain text (monospace needed)
-    html = html_pre_table(rows)                   # "<pre>...</pre>" ready for parse_mode=HTML
-
-Features
---------
-* Unicode box-drawing borders (┌ ┬ ┐ ├ ┼ ┤ └ ┴ ┘ │ ─), two columns (label | value).
-* Column widths follow the longest text (value column is capped, long values wrap
-  onto extra lines inside the same cell, or are cut with "…").
-* Width is measured in DISPLAY cells, not len(): emoji count as 2 cells, combining
-  marks (Tamil / Hindi vowel signs, virama, variation selectors ...) count as 0, so the
-  borders stay aligned for Indic scripts and emoji as far as a monospace font allows.
-* No Telegram Premium needed, plain selectable text (not an image).
-* Pure functions - nothing here touches the bot, the client or the database.
-"""
+# don't needed this now but still kept for backup 
+# Made by Pro Developer
 
 import html as _html
 import unicodedata
