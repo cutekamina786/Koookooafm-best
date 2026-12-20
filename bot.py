@@ -299,10 +299,10 @@ NO_SUB_TEXT = (
     "💎 Your subscription is not active for downloading episodes.\n"
     "Please activate your subscription to use the download features.\n"
     "Contact the admin for access.\n"
-    "@SilentKingKiller"
+    "@SmartBoy_ApnaMS"
 )
 CONTACT_ADMIN_BTN_TEXT = "📩Ꮯᴏɴᴛᴀᴄᴛ Ꭺᴅᴍɪɴ"
-CONTACT_ADMIN_URL = "https://t.me/SilentKingKiller"
+CONTACT_ADMIN_URL = "https://t.me/SmartBoy_ApnaMS"
 
 
 
@@ -672,13 +672,13 @@ DEFAULT_PREMIUM_6_ROWS = [
         {"text": "⚙️ Ꭺᴅᴍɪɴ Ꮲᴀɴᴇʟ", "command": "/admin", "color": "danger", "type": "command"},
     ],
     [
-        {"text": "💌 Ꮯᴏɴᴛᴀᴄᴛ Ꭺᴅᴍɪɴ", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
+        {"text": "💌 Ꮯᴏɴᴛᴀᴄᴛ Ꭺᴅᴍɪɴ", "url": "https://t.me/SmartBoy_ApnaMS", "color": "success", "type": "url"},
     ],
 ]
 # Normal (no plan) users only get the Contact button.
 DEFAULT_NORMAL_ROWS = [
     [
-        {"text": "💌 Ꮯᴏɴᴛᴀᴄᴛ Ꭺᴅᴍɪɴ", "url": "https://t.me/SilentKingKiller", "color": "success", "type": "url"},
+        {"text": "💌 Ꮯᴏɴᴛᴀᴄᴛ Ꭺᴅᴍɪɴ", "url": "https://t.me/SmartBoy_ApnaMS", "color": "success", "type": "url"},
     ],
 ]
 DEFAULT_START_6_ROWS = DEFAULT_PREMIUM_6_ROWS
