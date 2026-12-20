@@ -1,15 +1,3 @@
-"""
-MongoDB connector for persistent bot data (subscriptions, admins, trials,
-multi-language subscriptions, and bot settings).
-
-This is used instead of SQLite for anything that must survive a bot
-restart on ephemeral hosting (Render/Heroku-style containers wipe local
-disk on every restart/redeploy, so SQLite data saved there is lost).
-
-Set MONGO_URL (and optionally MONGO_DB_NAME) in your .env — see
-.env.example for the placeholder.
-"""
-
 import os
 import logging
 from typing import Optional
