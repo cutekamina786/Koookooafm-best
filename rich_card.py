@@ -1,20 +1,4 @@
-"""
-Telegram NATIVE tables through Rich Messages (Bot API 10.1+: sendRichMessage / editMessageText
-with `rich_message`). No Unicode box drawing, no <pre> blocks, no images - Telegram itself renders
-the <table bordered> cells.
-
-Everything here is plain HTTP against https://api.telegram.org/bot<TOKEN>/..., so it works with any
-Pyrogram / Pyrofork / Kurigram build and never touches the Pyrogram client. All functions are
-blocking (requests): call them with `await asyncio.to_thread(...)` from async handlers.
-
-    rows = [("👤 Author", "Aruna S"), ("🗣 Language", "Tamil")]
-    html = build_card_html("<b>My story</b>", rows, "Tap a button")
-    msg  = send_rich_message(BOT_TOKEN, chat_id, html, keyboard_rows, cover_url=url)
-
-Errors are NEVER swallowed: a failed call raises RichMessageError carrying Telegram's real
-description (e.g. "Bad Request: method not found" when the Bot API server is older than 10.1).
-The caller decides what to show - there is no silent ASCII fallback in this module.
-"""
+#For table formatting in Story Page.
 
 import html as _html
 import io
