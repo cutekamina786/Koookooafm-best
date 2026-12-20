@@ -35,4 +35,9 @@ class Emojis:
     HTML_ROCKET = '<tg-emoji emoji-id="5445284980978621387">🚀</tg-emoji>' ###
     HTML_DIAEMOND = '<tg-emoji emoji-id="5258274739041883702">🔍</tg-emoji>'
     HTML_KEYY = '<tg-emoji emoji-id="5296535548960189760">⚙️</tg-emoji>'
-    HTML_ROCKERT = '<tg-emoji emoji-id="5285184156555306745">💌</tg-emoji>'
+    HTML_ROCKERT = '<tg-emoji emoji-id="5285184156555306745">💌</tg-emoji>' ####
+    HTML_DIAEMOCND = '<tg-emoji emoji-id="6334469947145586113">🔢</tg-emoji>'
+    HTML_KEYRY = '<tg-emoji emoji-id="5463107823946717464">🎵</tg-emoji>'
+    HTML_ROCKRERT = '<tg-emoji emoji-id="5415592978708203373">🎬</tg-emoji>'
+    HTML_KEYERY = '<tg-emoji emoji-id="5375074927252621134">🖼</tg-emoji>'
+    HTML_ROCEKRERT = '<tg-emoji emoji-id="5294339927318739359">🎤</tg-emoji>'
